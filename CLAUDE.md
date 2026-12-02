@@ -17,8 +17,6 @@ They are their own repos, git-ignored here and linked in by junction. Commit plu
 | **Ratatoskr** (formerly Touch Master) | bottom-screen trackpad/keyboard driver | [venatrix-ritz/Ratatoskr](https://github.com/venatrix-ritz/Ratatoskr) | `G:\Projects\Hardware\Thor\Ratatoskr` as `plugins/ratatoskr` |
 | **Gleipnir** | the 80 % battery ceiling; verified on one Thor 2026-10-08, watch-only on any kernel until its test passes | [venatrix-ritz/Gleipnir](https://github.com/venatrix-ritz/Gleipnir) | `G:\Projects\Hardware\Thor\Gleipnir` as `plugins/gleipnir` |
 
-**Junction hazard:** never check out a branch that still tracks `plugins/thor-input` while a junction sits in `plugins/`. Git would overwrite the real repo through it. That happened once on 2026-10-07; nothing was lost because the work was committed.
-
 ## Working rules
 - **Subagents cannot see `G:\`** through Read/Grep/Write. Use Bash with `G:/...` paths.
 - **Bash tool:** heredocs with mixed quotes failed once, so use the Write tool per file. `python3` is not on the Bash PATH here; use `python`.
@@ -31,18 +29,13 @@ They are their own repos, git-ignored here and linked in by junction. Commit plu
 - The 80 % battery ceiling is not a tweak any more; it is the Gleipnir plugin.
 
 ## Device access
-- **Connect:** SSH key auth only, `armada@<ip>`. The real host, Wi-Fi MAC and LAN broadcast live in the git-ignored `local/thor.env` (template `scripts/thor.env.example`) and never go in tracked files. The IP changes; Armada Tools → Remote Access shows it. The Thor sleeps and may not answer. No LAN scanning.
-- **Privileges:** passwordless sudo (Ven, 2026-10-04: "so you can do the rest"; `/etc/sudoers.d/91-claude-full`). The Thor is Ven's hobby device: make any change the task needs, as root where necessary, and run the project's device scripts yourself (`tweaks/apply-all-tweaks.sh`, `tweaks/cleanup-device.sh`, `~/stage/apply-system-bits.sh`), hardware tests included.
-- **Every change:** a timestamped backup first, a pre-flight on the Thor's own Python/bash in `/tmp`, and a report of what changed. Look at what is there before deleting or overwriting it. For hardware writes (charging, fans, LEDs), watch the run and keep the restore command ready.
+- **Connect:** `armada@<ip>`. The real host, Wi-Fi MAC and LAN broadcast live in the git-ignored `local/thor.env` (template `scripts/thor.env.example`) and never go in tracked files. The IP changes; Armada Tools → Remote Access shows it. The Thor sleeps and may not answer. No LAN scanning.
 - **History:** on 2026-10-04 Claude, at Ven's request, set up Barry's user-space deps and wrappers under `~/.local`, repointed the LSFG-VK DLL path and rewrote the KDE output layout so desktop mode opens on the top screen. Each change has a `.bak`, all inside `$HOME`; its `sudo` calls were reads. The charge limiter, stick-LED daemon, Wake-on-WLAN and display-sync units found in `/etc` before the 2026-10-07 reset came from the Antigravity sessions.
 - **Surveys:** `docs/hardware/device-observed.md` has dated surveys (latest 2026-10-07).
 
 ## Git and GitHub
 - Remote `origin` = `venatrix-ritz/AynThor` (public; credits in `CREDITS.md`).
-- Never delete branches; push all of them.
-- Branch for every change and merge with `--no-ff`. The commit author is `Ven <…@users.noreply.github.com>` (repo-local git config). No Claude credit in commits or PR bodies.
-- Open a PR and merge it yourself with `gh pr merge --merge` once the change is verified.
-- History rewrites need Ven's explicit OK and a `git bundle` backup first.
+- Merge with `--no-ff` (`gh pr merge --merge`).
 
 ## Docs state (2026-10-07)
 - The 19 docs that had no citations were re-sourced from the clones (327 `refs/` citations, 0 broken). `partition-layout.md` was re-verified on the device.
