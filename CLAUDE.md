@@ -18,7 +18,6 @@ They are their own repos, git-ignored here and linked in by junction. Commit plu
 | **Gleipnir** | the 80 % battery ceiling; verified on one Thor 2026-10-08, watch-only on any kernel until its test passes | [venatrix-ritz/Gleipnir](https://github.com/venatrix-ritz/Gleipnir) | `G:\Projects\Hardware\Thor\Gleipnir` as `plugins/gleipnir` |
 
 ## Working rules
-- **Subagents cannot see `G:\`** through Read/Grep/Write. Use Bash with `G:/...` paths.
 - **Bash tool:** heredocs with mixed quotes failed once, so use the Write tool per file. `python3` is not on the Bash PATH here; use `python`.
 - **Line endings:** Linux-bound files (`tweaks/`, `*.sh`, `*.service`, `*.py`) are pinned to LF by `.gitattributes`. This machine has `core.autocrlf=true`; never let CRLF reach the Thor.
 
