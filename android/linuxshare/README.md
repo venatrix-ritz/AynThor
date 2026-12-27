@@ -49,7 +49,7 @@ The third part cannot hold spaces. Android treats the folder as the app's own: r
 Log: `/data/adb/linuxshare/log`. Remove: run `linuxshare.sh stop`, then delete the two paths above, and turn the stand-in drive off with `sm set-virtual-disk false`.
 
 ## Tested 2026-12-27 on one Thor
-Checked with `btrfs check --readonly` (6.17.1), no errors each time: the real partition before and after a 1 GB plus 1,500-file load closed with a file still being written, and a scratch image after the driver was killed mid-write. Not tested yet: opening by itself after a real restart, and starting a game through the DroidDeck links.
+Checked with `btrfs check --readonly` (6.17.1), no errors each time: the real partition before and after a 1 GB plus 1,500-file load closed with a file still being written, and a scratch image after the driver was killed mid-write. A real restart into Armada and back: Armada mounted the partition without a repair step and `btrfs device stats` showed no errors, and Android opened the drive and all app folders by itself 14 seconds after the start-up job began. Not tested yet: starting a game through the DroidDeck links.
 
 ## Limits
 - Reads run at about 140 MB/s with one reader; several at once share less than that. The driver uses about 530 MB of memory and runs on cores 3 to 7.
