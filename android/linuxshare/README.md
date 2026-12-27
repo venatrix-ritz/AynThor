@@ -9,7 +9,7 @@ Android's kernel has no btrfs, so `lklfuse` from the [Linux Kernel Library](http
 |---|---|
 | `build.sh` | builds the static ARM64 `lklfuse` from a pinned commit plus the patch |
 | `lklfuse.patch` | see below |
-| `linuxshare.sh` | `start`, `stop`, `watch` (opens at boot, closes before power-off) |
+| `linuxshare.sh` | `start`, `stop`, `watch` (opens at boot, closes before power-off), `folders` (shows game folders inside apps) |
 | `linuxshare-boot.sh` | goes in `/data/adb/service.d/`, starts `watch` |
 
 ## What the patch changes
@@ -23,6 +23,14 @@ Android's kernel has no btrfs, so `lklfuse` from the [Linux Kernel Library](http
 2. `/data/adb/service.d/linuxshare.sh`: a copy of `linuxshare-boot.sh` (755).
 3. `/data/adb/magisk/busybox` must exist, or Magisk skips every boot script. It is `lib/arm64-v8a/libbusybox.so` in the Magisk APK of the installed version.
 4. `~/Shared` must exist on the Armada side and belong to uid 1000.
+
+## Game folders
+Android's own storage is small, so big games can stay in the share and still appear as an app's own files. List them in `/data/adb/linuxshare/folders`, one per line, then run `linuxshare.sh folders`:
+
+    <folder in the share>|<app>|<folder in the app's files>
+    AndroidGames/Dishonored|ch.plum.dishonoredrecomp|Dishonored
+
+The third part cannot hold spaces. Android treats the folder as the app's own: removing the app or clearing its data can delete the game files in the share too.
 
 Log: `/data/adb/linuxshare/log`. Remove: run `linuxshare.sh stop`, then delete the two paths above.
 

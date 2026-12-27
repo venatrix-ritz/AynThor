@@ -1,9 +1,20 @@
 #!/system/bin/sh
-# Shows Armada's ~/Shared folder to Android apps as "Linux". Usage: linuxshare.sh start|stop|watch
-D=/data/adb/linuxshare; B=$(readlink -f /dev/block/by-name/ARMADA_ROOT); M=/mnt/linuxshare; V=/data/media/0/Linux; A=/mnt/user/0/emulated/0/Linux; L=$D/log
+# Shows Armada's ~/Shared folder to Android apps as "Linux". Usage: linuxshare.sh start|stop|watch|folders
+D=/data/adb/linuxshare; B=$(readlink -f /dev/block/by-name/ARMADA_ROOT); M=/mnt/linuxshare; V=/data/media/0/Linux; A=/mnt/user/0/emulated/0/Linux; E=/mnt/user/0/emulated/0/Android/data; L=$D/log
 say(){ echo "$(date '+%F %T') $*" >> $L; }
 is_linux(){ [ "$(dd if=$B bs=1 skip=$((65536+64)) count=8 2>/dev/null)" = _BHRfS_M ]; }
+folders(){ # also shows folders of the share as app folders; $D/folders holds "<folder in the share>|<app>|<folder in the app's files>"
+  [ -f $D/folders ] || return 0
+  while IFS='|' read -r f p t; do
+    [ -d "$M/$f" ] && U=$(stat -c %u /data/data/$p 2>/dev/null) || continue
+    grep -q " $E/$p/files/$t " /proc/mounts && continue
+    W=/data/media/0/Android/data/$p; mkdir -p $W/files/$t; chown -R $U:1078 $W; chmod 2770 $W $W/files $W/files/$t
+    mount --bind "$M/$f" $E/$p/files/$t && say "$p shown"
+  done < $D/folders
+}
+hide(){ grep -oE " $E/[^ ]+ fuse.lklfuse" /proc/mounts | cut -d" " -f2 | while read -r m; do umount $m 2>/dev/null || umount -l $m 2>/dev/null; done; }
 stop(){
+  hide
   umount $A 2>/dev/null || umount -l $A 2>/dev/null
   P=$(pidof lklfuse) || { blockdev --setro $B; return 0; }
   umount $M 2>/dev/null
@@ -29,12 +40,13 @@ start(){
 watch(){ # opens it once the user storage is up, puts it back if Android remounts storage, closes it before power-off
   until [ -d /mnt/user/0/emulated/0/Android ]; do sleep 2; done
   start; pidof lklfuse >/dev/null || return 1
+  folders
   while pidof lklfuse >/dev/null; do
     [ -n "$(getprop sys.shutdown.requested)$(getprop sys.powerctl)" ] && { stop; return; }
-    grep -q " $A " /proc/mounts || { [ -d $A ] && mount --bind $M $A && say "shown again"; }
+    grep -q " $A " /proc/mounts || { [ -d $A ] && mount --bind $M $A && say "shown again" && folders; }
     sleep 1
   done
   [ "$(tail -n 1 $L | cut -d" " -f3)" = closed ] && return
-  say "driver ended by itself"; umount -l $A $M 2>/dev/null; blockdev --setro $B
+  say "driver ended by itself"; hide; umount -l $A $M 2>/dev/null; blockdev --setro $B
 }
-case "$1" in start|stop|watch) $1;; esac
+case "$1" in start|stop|watch|folders) $1;; esac
