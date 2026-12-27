@@ -1,6 +1,6 @@
 """stream.py SRC DST: copy a folder to the Thor through its own storage, then compare every sha256.
 
-THOR is the adb address (ip:port). adb push cannot write to /sdcard/Linux, and adb exec-in loses the end of a stream on Windows."""
+THOR is the adb address (ip:port). adb push cannot write to the Linux drive, and adb exec-in loses the end of a stream on Windows."""
 import hashlib,os,shlex,shutil,subprocess,sys,tarfile,tempfile,time
 from concurrent.futures import ThreadPoolExecutor
 A=['adb','-s',os.environ['THOR']]; src,dst=sys.argv[1],sys.argv[2]; q=shlex.quote; BIG=512<<20; CH=2<<30
