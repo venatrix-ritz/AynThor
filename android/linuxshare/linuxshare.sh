@@ -8,7 +8,7 @@ drive(){ N=$(sed -n 's,^/dev/block/vold/public:7\,[0-9]* /mnt/media_rw/\([^ ]*\)
 off(){ [ -n "$(getprop sys.shutdown.requested)$(getprop sys.powerctl)" ]; }
 modes(){ # an Android system restart sets everything in /data/adb to 660, which stops Magisk's boot scripts and the driver
   [ -x $D/lklfuse ] && [ -x /data/adb/magisk/busybox ] && return
-  chmod 700 /data/adb $D $D/lklfuse $D/btrfs; chmod 755 /data/adb/magisk /data/adb/magisk/busybox /data/adb/modules /data/adb/post-fs-data.d /data/adb/service.d /data/adb/service.d/linuxshare.sh; say "file modes put back"
+  chmod 700 /data/adb $D $D/lklfuse $D/btrfs; chmod 755 /data/adb/magisk /data/adb/magisk/busybox /data/adb/modules /data/adb/post-fs-data.d /data/adb/service.d /data/adb/service.d/*.sh; say "file modes put back"
 }
 folders(){ # also shows folders of the partition as app folders; $D/folders holds "<folder on the partition>|<app>|<folder in the app's files, or /folder in Android's storage>"
   [ -f $D/folders ] || return 0
