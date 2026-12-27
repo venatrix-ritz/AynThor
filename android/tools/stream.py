@@ -1,18 +1,23 @@
 """stream.py SRC DST: copy a folder to the Thor through its own storage, then compare every sha256.
 
-THOR is the adb address (ip:port). adb push cannot write to the Linux drive, and adb exec-in loses the end of a stream on Windows."""
+THOR holds the adb names, best first: "<usb serial>,<ip:port>". Set THOR_CARD=1 when DST is on the memory card: adb push can write there itself.
+adb push cannot write to the Linux drive, and adb exec-in loses the end of a stream on Windows."""
 import hashlib,os,shlex,shutil,subprocess,sys,tarfile,tempfile,time
 from concurrent.futures import ThreadPoolExecutor
-A=['adb','-s',os.environ['THOR']]; src,dst=sys.argv[1],sys.argv[2]; q=shlex.quote; BIG=512<<20; CH=2<<30
+def pick():
+    up=subprocess.run(['adb','devices'],capture_output=True,text=True).stdout
+    names=os.environ['THOR'].split(','); return next((n for n in names if n+'\tdevice' in up),names[-1])
+A=['adb','-s',pick()]; src,dst=sys.argv[1],sys.argv[2]; q=shlex.quote; BIG=2<<20; TAR=256<<20; CH=2<<30
 def sh(c,t=3600): return subprocess.run(A+['shell',c],capture_output=True,timeout=t).stdout.decode('utf-8','replace').replace('\r','')
-PC=os.path.join(tempfile.mkdtemp(),'piece.bin'); TH='/data/local/tmp/piece.bin'
-def push(local):
+PC=os.path.join(tempfile.mkdtemp(),'piece.bin'); TH=f'/data/local/tmp/piece{os.getpid()}.bin'; CARD='THOR_CARD' in os.environ
+def push(local,TH=TH):
     """adb push into the Thor's own storage: reliable, and a dropped link only repeats this piece"""
     n=os.path.getsize(local)
     for t in range(10):
         r=subprocess.run(A+['push',local,TH],capture_output=True,text=True)
-        if r.returncode==0 and sh(f'stat -c %s {TH}').strip()==str(n): return
-        time.sleep(5); subprocess.run(['adb','connect',A[2]],capture_output=True)
+        if r.returncode==0 and sh(f'stat -c %s {q(TH)}').strip()==str(n): return
+        time.sleep(5); A[2]=pick()
+        if ':' in A[2]: subprocess.run(['adb','connect',A[2]],capture_output=True)
     sys.exit('push failed: '+r.stderr[-300:])
 files=[]
 for d,_,fs in os.walk(src):
@@ -42,10 +47,15 @@ sh(f'mkdir -p {q(dst)}'); t0=time.time(); sent=0
 for attempt in range(6):
     have=sizes(); todo=[(r,s) for r,s in files if have.get(r)!=s]
     if not todo: break
-    if attempt: print('again:',len(todo),'files',flush=True); time.sleep(6); subprocess.run(['adb','connect',A[2]],capture_output=True)
+    if attempt: print('again:',len(todo),'files',flush=True); time.sleep(6); A[2]=pick()
+    if CARD:
+        ds=sorted({os.path.dirname(f'{dst}/{r}') for r,_ in todo})
+        for i in range(0,len(ds),100): sh('mkdir -p '+' '.join(map(q,ds[i:i+100])))
+        for r,z in todo: push(os.path.join(src,r),f'{dst}/{r}'); sent+=z
+        continue
     small=[x for x in todo if x[1]<BIG]; batch=[]; n=0
     for x in small+[None]:
-        if x is None or n+(x[1] if x else 0)>BIG:
+        if x is None or n+(x[1] if x else 0)>TAR:
             if batch:
                 tarfile_to(batch); push(PC); sh(f'cd {q(dst)} && tar xf {TH}'); sent+=n
             batch=[]; n=0
@@ -66,5 +76,6 @@ def h(r):
 with ThreadPoolExecutor(5) as ex:
     fut=ex.submit(remote,'sha256sum'); pc=dict(ex.map(h,[r for r,_ in files])); th=fut.result()
 bad=[r for r in pc if th.get(r)!=pc[r]]
-for r in bad: sh(f'rm -f {q(dst+"/"+r)}') # the next run sends it again
+for r in bad:
+  if r in th: sh(f'rm -f {q(dst+"/"+r)}') # the next run sends it again
 print(f'{os.path.basename(dst)}: {len(pc)} files, {total/1e9:.2f} GB, different: {len(bad)}',*bad[:5],flush=True); sys.exit(bool(bad))
