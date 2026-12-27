@@ -15,6 +15,7 @@ Android's kernel has no btrfs, so `lklfuse` from the [Linux Kernel Library](http
 ## What the patch changes
 - **Flush reaches the disk.** Upstream never offers `VIRTIO_BLK_F_FLUSH`, so btrfs sends no barriers and a power cut could leave Armada's root filesystem damaged. The patch offers it and accepts flush requests, which have no data buffer.
 - **`fsuid=` and `fsgid=`.** File access runs as Armada's user (1000), so Android cannot change system files on the disk and new files belong to `armada`.
+- **Clock that runs through sleep.** `CLOCK_BOOTTIME` instead of `CLOCK_MONOTONIC`, so files made after the Thor slept get the right date.
 - **Sync before unmount.** With a file still open the unmount fails, and halting then dropped the last seconds of writes.
 
 ## Install on the Thor (root)
@@ -30,6 +31,7 @@ Checked with `btrfs check --readonly` (6.17.1), no errors each time: the real pa
 
 ## Limits
 - Reads run at about 140 MB/s, and the driver uses about 530 MB of memory.
+- Apps can probably read the folder without the storage permission, because the mount sits on top of Android's own check. Keep keys and passwords out of it.
 - Only one `lklfuse` may have the partition open at a time.
 - An Android update that replaces `init_boot` removes root, and with it the share.
 - Files made from Android carry no SELinux label on the Armada side.

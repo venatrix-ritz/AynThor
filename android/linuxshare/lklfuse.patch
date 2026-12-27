@@ -74,3 +74,16 @@ index 63f479a61..e841d24f8 100644
  	if (!cli_opts.singlethread)
  		fprintf(stderr, "warning: multithreaded mode not supported\n");
  
+diff --git a/tools/lkl/lib/posix-host.c b/tools/lkl/lib/posix-host.c
+--- a/tools/lkl/lib/posix-host.c
++++ b/tools/lkl/lib/posix-host.c
+@@ -395,7 +395,8 @@ static unsigned long long time_ns(void)
+ {
+ 	struct timespec ts;
+ 
+-	clock_gettime(CLOCK_MONOTONIC, &ts);
++	/* keeps counting while the device sleeps, so file dates stay right */
++	clock_gettime(CLOCK_BOOTTIME, &ts);
+ 
+ 	return 1e9*ts.tv_sec + ts.tv_nsec;
+ }

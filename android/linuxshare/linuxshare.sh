@@ -28,7 +28,7 @@ start(){
 }
 watch(){ # opens it once the user storage is up, puts it back if Android remounts storage, closes it before power-off
   until [ -d /mnt/user/0/emulated/0/Android ]; do sleep 2; done
-  start || return 1
+  start; pidof lklfuse >/dev/null || return 1
   while pidof lklfuse >/dev/null; do
     [ -n "$(getprop sys.shutdown.requested)$(getprop sys.powerctl)" ] && { stop; return; }
     grep -q " $A " /proc/mounts || { [ -d $A ] && mount --bind $M $A && say "shown again"; }
