@@ -1,0 +1,76 @@
+diff --git a/tools/lkl/lib/virtio_blk.c b/tools/lkl/lib/virtio_blk.c
+index d8bf38bf8..8e9219617 100644
+--- a/tools/lkl/lib/virtio_blk.c
++++ b/tools/lkl/lib/virtio_blk.c
+@@ -28,7 +28,8 @@ static int blk_enqueue(struct virtio_dev *dev, int q, struct virtio_req *req)
+ 	struct virtio_blk_req_trailer *t;
+ 	struct lkl_blk_req lkl_req;
+ 
+-	if (req->buf_count < 3) {
++	/* a flush has no data buffer: header and status only */
++	if (req->buf_count < 2) {
+ 		lkl_printf("virtio_blk: no status buf\n");
+ 		goto out;
+ 	}
+@@ -82,7 +83,8 @@ int lkl_disk_add(struct lkl_disk *disk)
+ 
+ 	dev->dev.device_id = LKL_VIRTIO_ID_BLOCK;
+ 	dev->dev.vendor_id = 0;
+-	dev->dev.device_features = 0;
++	/* without this the guest never sends barriers */
++	dev->dev.device_features = 1ULL << 9; /* VIRTIO_BLK_F_FLUSH */
+ 	dev->dev.config_gen = 0;
+ 	dev->dev.config_data = &dev->config;
+ 	dev->dev.config_len = sizeof(dev->config);
+diff --git a/tools/lkl/lklfuse.c b/tools/lkl/lklfuse.c
+index 63f479a61..e841d24f8 100644
+--- a/tools/lkl/lklfuse.c
++++ b/tools/lkl/lklfuse.c
+@@ -30,6 +30,8 @@ struct lklfuse {
+ 	int disk_id;
+ 	int part;
+ 	int ro;
++	int fsuid;
++	int fsgid;
+ 	int mb;
+ } lklfuse = {
+ 	.mb = 64,
+@@ -48,6 +50,8 @@ static struct fuse_opt lklfuse_opts[] = {
+ 	LKLFUSE_OPT("mb=%d", mb, 0),
+ 	LKLFUSE_OPT("opts=%s", opts, 0),
+ 	LKLFUSE_OPT("part=%d", part, 0),
++	LKLFUSE_OPT("fsuid=%d", fsuid, 0),
++	LKLFUSE_OPT("fsgid=%d", fsgid, 0),
+ 	LKLFUSE_OPT("lock=%s", lock, 0),
+ 	FUSE_OPT_KEY("-h", KEY_HELP),
+ 	FUSE_OPT_KEY("--help", KEY_HELP),
+@@ -790,6 +794,8 @@ static void stop_lkl(void)
+ {
+ 	int ret;
+ 
++	/* umount fails while files are open, and halt alone drops dirty data */
++	lkl_sys_sync();
+ 	ret = lkl_sys_chdir("/");
+ 	if (ret)
+ 		fprintf(stderr, "can't chdir to /: %s\n", lkl_strerror(ret));
+@@ -890,6 +896,20 @@ int main(int argc, char **argv)
+ 		goto out_fuse_unmount;
+ 	}
+ 
++	/* fsuid only: file access runs as this user, umount keeps its rights */
++	if (lklfuse.fsgid)
++		lkl_sys_setfsgid(lklfuse.fsgid);
++	if (lklfuse.fsuid) {
++		lkl_sys_setfsuid(lklfuse.fsuid);
++		if (lkl_sys_setfsuid(-1) != lklfuse.fsuid) {
++			fprintf(stderr, "can't switch to uid %d\n",
++				lklfuse.fsuid);
++			stop_lkl();
++			ret = -1;
++			goto out_fuse_unmount;
++		}
++	}
++
+ 	if (!cli_opts.singlethread)
+ 		fprintf(stderr, "warning: multithreaded mode not supported\n");
+ 

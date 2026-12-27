@@ -11,3 +11,6 @@ local/
 /plugins/ratatoskr
 /plugins/gleipnir
 /plugins/thor-input
+
+# built by android/linuxshare/build.sh
+android/linuxshare/lklfuse
