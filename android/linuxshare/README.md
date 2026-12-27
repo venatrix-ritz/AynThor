@@ -44,7 +44,7 @@ Android's own storage is small, so games can stay on the Linux drive, in Armada'
 The third part cannot hold spaces. Android treats the folder as the app's own: removing the app or clearing its data can delete the game files on the Linux drive too.
 
 ## DroidDeck
-`droiddeck-links.sh /storage/<ID>` makes a Steam library in `~/DroidDeck`, where every file is a link to Armada's Steam folder. In DroidDeck add that folder under Steam options > Library > Add library. Saves stay separate, and an update or uninstall in DroidDeck changes only the links; a game that writes into one of its own existing files still writes to Armada's. Games that Armada has as Linux builds are left out, because DroidDeck's Steam would fetch the Windows build. Run it again after Armada updated or installed games.
+`droiddeck-links.sh /storage/<ID>` makes a Steam library in `~/DroidDeck`, where every file is a link to Armada's Steam folder. In DroidDeck add that folder under Steam options > Library > Add library. Saves stay separate, and an update or uninstall in DroidDeck changes only the links; a game that writes into one of its own existing files still writes to Armada's. Games that Armada has as Linux builds are left out, because DroidDeck's Steam would fetch the Windows build. DroidDeck updates a linked game only when it starts it, because an update puts real files in place of the links. Run the script again after Armada or DroidDeck updated games: it puts the links back and keeps added mod files.
 
 Log: `/data/adb/linuxshare/log`. Remove: run `linuxshare.sh stop`, then delete the two paths above, and turn the stand-in drive off with `sm set-virtual-disk false`.
 
