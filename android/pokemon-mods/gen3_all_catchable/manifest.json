@@ -1,0 +1,12 @@
+{
+  "id": "gen3_all_catchable",
+  "name": "Gen 3 All Catchable",
+  "version": "1.0.0",
+  "api": 2,
+  "entry": "main.lua",
+  "profile": "content",
+  "category": "QOL",
+  "games": ["ruby", "sapphire", "emerald"],
+  "permissions": ["engine_internals"],
+  "description": "All 386 Pokemon can be got in one save, without trading. The missing ones appear in the wild on fitting maps, and every Pokemon that was there before stays. Trade evolutions happen at the next level-up (Everstone stops them). Legendaries appear in the wild after the Hall of Fame until you have caught them."
+}
