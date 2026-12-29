@@ -19,7 +19,7 @@ Knowledge base about the **AYN Thor** (dual-screen Snapdragon 8 Gen 2 handheld) 
 | Hardware | [specs](docs/hardware/specs.md) · [variants-pricing](docs/hardware/variants-pricing.md) · **[device-observed](docs/hardware/device-observed.md)** (live survey) · [tuning-recommendations](docs/hardware/tuning-recommendations.md) |
 | Comparisons | [thor-vs-odin2-odin3-others](docs/comparison/thor-vs-odin2-odin3-others.md) · [android-vs-armada](docs/comparison/android-vs-armada.md) |
 | Kernel / boot | [devicetree-thor](docs/boot-kernel/devicetree-thor.md) · [boot-chain](docs/boot-kernel/boot-chain.md) |
-| Stock Android side | [bootloader-root](docs/android/bootloader-root.md) · [community-tools](docs/android/community-tools.md) · [Linux drive](android/linuxshare/README.md) |
+| Stock Android side | [bootloader-root](docs/android/bootloader-root.md) · [community-tools](docs/android/community-tools.md) · [Linux drive](android/linuxshare/README.md) · [Pokémon mods](android/pokemon-mods/README.md) |
 | Sources / claims / gaps | [sources](docs/reference/sources.md) · [claims-log](docs/reference/claims-log.md) · [open-questions](docs/reference/open-questions.md) · [glossary](docs/reference/glossary.md) |
 
 ## Key findings (2026-10-04)
