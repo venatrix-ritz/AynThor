@@ -36,5 +36,13 @@ The app and the plugin use the same two-file link as Fallout, in `<game>/SkyrimD
 ## Eden Duo
 `eden-duo/setup.sh` installs [Eden Duo](https://github.com/igawa6/eden-duo) beside Eden, copies Eden's keys, firmware, settings and saves, and adds the companions. It copies the saves to the PC first, because the Tears of the Kingdom and Legends: Z-A companions change the running game.
 
+## On the Thor
+- xNVSE and SKSE start switched off. Turn them on in the port's own Mods page, then tick the plugin; writing `launcher_ini.txt` alone doesn't do it.
+- Skyrim's `Data` must be a real folder. If it is one link to another copy of the game, replace it with a folder of links first, or the plugin lands in that copy. `setup.sh` stops in that case.
+- `adb push` can't write to a drive mounted from Linux or into another app's folder. The scripts go through `/data/local/tmp`.
+- Eden Duo has to make its own folder before Eden's files are copied in, so `setup.sh` opens it once first.
+
 ## State on 2026-12-28
-Nothing here has run with a real game yet. Checked so far: the Fallout and Skyrim links between plugin and app on a PC, both apps in an Android 14 emulator with a second display against a stand-in game, and the Oxygen Not Included app the same way.
+Everything here is installed on the Thor. The Fallout and Skyrim launchers say "Ready" with the plugins on, the companion apps open on the lower screen by themselves, and Eden Duo shows 3 of 4 games as supported. Oxygen Not Included still needs a Steam sign-in in OxyDroid and the mod added there.
+
+No bottom screen has been checked with a real game running yet. The reworked setup scripts are syntax-checked only; the install itself was done step by step. Checked before that: the Fallout and Skyrim links between plugin and app on a PC, both apps in an Android 14 emulator with a second display against a stand-in game, and the Oxygen Not Included app the same way.
