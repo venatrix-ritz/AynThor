@@ -101,6 +101,12 @@ return function(mod)
   end
   Area.findMapsWithMon = findInLiveTables
 
+  -- Mew and Deoxys only keep obeying after a save export or a trade when they carry this mark.
+  local OBEDIENCE_MARK = { [151] = true, [410] = true }
+  mod.events:on("pokemon.caught", function(event)
+    if OBEDIENCE_MARK[event.speciesId] then event.mon.modernFatefulEncounter = true end
+  end)
+
   for _, name in ipairs({ "map.entered", "battle.ended", "pokemon.caught" }) do
     mod.events:on(name, refresh)
   end
