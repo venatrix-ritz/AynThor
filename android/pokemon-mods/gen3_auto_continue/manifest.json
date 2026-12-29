@@ -1,0 +1,12 @@
+{
+  "id": "gen3_auto_continue",
+  "name": "Gen 3 Auto Continue",
+  "version": "1.0.0",
+  "api": 2,
+  "entry": "main.lua",
+  "profile": "content",
+  "category": "QOL",
+  "games": ["ruby", "sapphire", "emerald"],
+  "permissions": ["engine_internals"],
+  "description": "Starts at the title. A or START loads your save, SELECT opens the full menu."
+}
