@@ -13,7 +13,7 @@ modes(){ # an Android system restart sets everything in /data/adb to 660, which 
 folders(){ # also shows folders of the partition as app folders; $D/folders holds "<folder on the partition>|<app>|<folder in the app's files, or /folder in Android's storage>"
   [ -f $D/folders ] || return 0
   while IFS='|' read -r f p t; do
-    [ -d "$M/$f" ] && U=$(stat -c %u /data/data/$p 2>/dev/null) || continue
+    U=$(sed -n "s/^$p \([0-9]*\) .*/\1/p" /data/system/packages.list); [ -d "$M/$f" ] && [ -n "$U" ] || continue # also finds apps on the SD card
     case $t in
       /*) T=${E%/Android/data}$t; W=/data/media/0$t; [ -d $W ] || { mkdir -p $W; chown $U:1078 $W; chmod 2770 $W; };;
       *) T=$E/$p/files/$t; W=/data/media/0/Android/data/$p; grep -q " $T " /proc/mounts || { mkdir -p $W/files/$t; chown $U:1078 $W $W/files $W/files/$t; chmod 2770 $W $W/files $W/files/$t; };;
@@ -21,7 +21,7 @@ folders(){ # also shows folders of the partition as app folders; $D/folders hold
     grep -q " $T " /proc/mounts || { mount --bind "$M/$f" $T && say "$p shown"; }
   done < $D/folders
 }
-show(){ drive && ! grep -q "^lklfuse $A " /proc/mounts && mount --bind $M $A && say "drive $N shown"; }
+show(){ grep -q "^lklfuse $M " /proc/mounts && drive && ! grep -q "^lklfuse $A " /proc/mounts && mount --bind $M $A && say "drive $N shown"; }
 hide(){ grep -oE "^lklfuse /mnt/user/0/[^ ]+" /proc/mounts | cut -d" " -f2 | sort -u | while read -r m; do umount $m 2>/dev/null || umount -l $m 2>/dev/null; done; }
 stop(){
   hide
