@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="kathaus.pokemon.@G@">
-  <queries><package android:name="com.theboisclub.pokemonred"/></queries>
+  <queries><package android:name="@P@"/></queries>
   <application android:label="Pokémon @N@" android:icon="@mipmap/ic" android:hasCode="true" android:isGame="true" android:appCategory="game" android:allowBackup="false">
     <activity android:name=".Open" android:exported="true" android:theme="@android:style/Theme.NoDisplay" android:excludeFromRecents="true" android:noHistory="true" android:taskAffinity="">
       <intent-filter>
