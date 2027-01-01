@@ -17,6 +17,8 @@ final class GameFolder {
     private static final String[] PARENTS = {"", "Shared/AndroidGames", "home/armada/Shared/AndroidGames", "Download"};
     private static final String[] NAMES = {"Skyrim", "The Elder Scrolls V Skyrim"};
 
+    private static Activity shown;
+
     private GameFolder() {
     }
 
@@ -51,7 +53,10 @@ final class GameFolder {
     }
 
     static boolean moveToSecondScreen(Activity activity) {
-        if (activity.getWindowManager().getDefaultDisplay().getDisplayId() != Display.DEFAULT_DISPLAY) return false;
+        if (activity.getWindowManager().getDefaultDisplay().getDisplayId() != Display.DEFAULT_DISPLAY) {
+            showOnly(activity);
+            return false;
+        }
         for (Display display : activity.getSystemService(DisplayManager.class)
                 .getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)) {
             Intent again = new Intent(activity, activity.getClass())
@@ -61,6 +66,17 @@ final class GameFolder {
             activity.finish();
             return true;
         }
+        showOnly(activity);
         return false;
+    }
+
+    /** Opening the companion again replaces the copy that is already there. */
+    private static void showOnly(Activity activity) {
+        if (shown != null && shown != activity) shown.finishAndRemoveTask();
+        shown = activity;
+    }
+
+    static void closed(Activity activity) {
+        if (shown == activity) shown = null;
     }
 }

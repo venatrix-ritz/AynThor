@@ -20,10 +20,10 @@ index 1d56c94..ce5c0bb 100644
  </manifest>
 diff --git a/app/src/main/java/com/fnvds/companion/FileLink.java b/app/src/main/java/com/fnvds/companion/FileLink.java
 new file mode 100644
-index 0000000..2113ab8
+index 0000000..33cb4bb
 --- /dev/null
 +++ b/app/src/main/java/com/fnvds/companion/FileLink.java
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,214 @@
 +package com.fnvds.companion;
 +
 +import java.io.Closeable;
@@ -52,6 +52,9 @@ index 0000000..2113ab8
 +        }
 +    }
 +
++    /** Two open links would overwrite each other's header, and the game would see its companion vanish. */
++    private static volatile FileLink latest;
++
 +    private final RandomAccessFile app;
 +    private final RandomAccessFile game;
 +    private final Header own = new Header();
@@ -73,6 +76,7 @@ index 0000000..2113ab8
 +        }
 +        if (app.length() < HEADER_BYTES + APP_RING) app.setLength(HEADER_BYTES + APP_RING);
 +        own.session = (int) System.nanoTime() | 1;
++        latest = this;
 +        publish();
 +    }
 +
@@ -211,6 +215,7 @@ index 0000000..2113ab8
 +    }
 +
 +    private void publish() throws IOException {
++        if (latest != this) throw new IOException("Replaced by a newer link");
 +        own.beat++;
 +        ByteBuffer data = ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN);
 +        data.putInt(MAGIC).putInt(own.session).putInt(own.peer).putInt(own.written)
@@ -235,10 +240,10 @@ index 0000000..2113ab8
 +}
 diff --git a/app/src/main/java/com/fnvds/companion/GameFolder.java b/app/src/main/java/com/fnvds/companion/GameFolder.java
 new file mode 100644
-index 0000000..14eafe2
+index 0000000..798f4ad
 --- /dev/null
 +++ b/app/src/main/java/com/fnvds/companion/GameFolder.java
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,82 @@
 +package com.fnvds.companion;
 +
 +import android.app.Activity;
@@ -257,6 +262,8 @@ index 0000000..14eafe2
 +final class GameFolder {
 +    private static final String[] PARENTS = {"", "Shared/AndroidGames", "home/armada/Shared/AndroidGames", "Download"};
 +    private static final String[] NAMES = {"Fallout New Vegas", "FalloutNV"};
++
++    private static Activity shown;
 +
 +    private GameFolder() {
 +    }
@@ -292,7 +299,10 @@ index 0000000..14eafe2
 +    }
 +
 +    static boolean moveToSecondScreen(Activity activity) {
-+        if (activity.getWindowManager().getDefaultDisplay().getDisplayId() != Display.DEFAULT_DISPLAY) return false;
++        if (activity.getWindowManager().getDefaultDisplay().getDisplayId() != Display.DEFAULT_DISPLAY) {
++            showOnly(activity);
++            return false;
++        }
 +        for (Display display : activity.getSystemService(DisplayManager.class)
 +                .getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)) {
 +            Intent again = new Intent(activity, activity.getClass())
@@ -302,7 +312,18 @@ index 0000000..14eafe2
 +            activity.finish();
 +            return true;
 +        }
++        showOnly(activity);
 +        return false;
++    }
++
++    /** Opening the companion again replaces the copy that is already there. */
++    private static void showOnly(Activity activity) {
++        if (shown != null && shown != activity) shown.finishAndRemoveTask();
++        shown = activity;
++    }
++
++    static void closed(Activity activity) {
++        if (shown == activity) shown = null;
 +    }
 +}
 diff --git a/app/src/main/java/com/fnvds/companion/GiveFocusBackActivity.java b/app/src/main/java/com/fnvds/companion/GiveFocusBackActivity.java
@@ -354,7 +375,7 @@ index 0000000..497767d
 +    }
 +}
 diff --git a/app/src/main/java/com/fnvds/companion/MainActivity.java b/app/src/main/java/com/fnvds/companion/MainActivity.java
-index 8a0143a..b55b995 100644
+index 8a0143a..d4819ac 100644
 --- a/app/src/main/java/com/fnvds/companion/MainActivity.java
 +++ b/app/src/main/java/com/fnvds/companion/MainActivity.java
 @@ -34,6 +34,7 @@ import android.widget.ScrollView;
@@ -484,7 +505,7 @@ index 8a0143a..b55b995 100644
          bridgeOutput = output;
          if (localMapSelected && selectedSection == 2 && selectedSubsection == 0) {
              sendBridgeCommand("LOCALON");
-@@ -6036,6 +6081,12 @@ public final class MainActivity extends Activity {
+@@ -6036,8 +6081,15 @@ public final class MainActivity extends Activity {
          }
      }
  
@@ -496,13 +517,16 @@ index 8a0143a..b55b995 100644
 +
      @Override
      protected void onDestroy() {
++        GameFolder.closed(this);
          running = false;
+         if (contentDialog != null) { contentDialog.dismiss(); contentDialog = null; }
+         if (contentPopup != null) { contentPopup.dismiss(); contentPopup = null; }
 diff --git a/native/link.h b/native/link.h
 new file mode 100644
-index 0000000..724e3e5
+index 0000000..c49f58b
 --- /dev/null
 +++ b/native/link.h
-@@ -0,0 +1,240 @@
+@@ -0,0 +1,241 @@
 +// Carries the FNVDS line protocol either over loopback TCP or, where the game has no network, over two
 +// shared files in <game folder>/FNVDS. Each side writes only its own file: a header page, then a ring.
 +namespace Link {
@@ -660,7 +684,8 @@ index 0000000..724e3e5
 +        const ULONGLONG now = GetTickCount64();
 +        if (now - publishedAt_ >= kBeatMs && !Publish()) return false;
 +        if (ReadPeer() && (peer_.session != own_.peer || peer_.peer != own_.session)) return false;
-+        return now - peerSeenAt_ < kPeerTimeoutMs;
++        // Not "now": the peer may have been seen after it, and the unsigned difference would wrap.
++        return GetTickCount64() - peerSeenAt_ < kPeerTimeoutMs;
 +    }
 +
 +    bool OpenFiles() {

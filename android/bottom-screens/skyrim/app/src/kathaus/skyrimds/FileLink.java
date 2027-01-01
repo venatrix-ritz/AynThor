@@ -26,6 +26,9 @@ final class FileLink implements Closeable {
         }
     }
 
+    /** Two open links would overwrite each other's header, and the game would see its companion vanish. */
+    private static volatile FileLink latest;
+
     private final RandomAccessFile app;
     private final RandomAccessFile game;
     private final Header own = new Header();
@@ -47,6 +50,7 @@ final class FileLink implements Closeable {
         }
         if (app.length() < HEADER_BYTES + APP_RING) app.setLength(HEADER_BYTES + APP_RING);
         own.session = (int) System.nanoTime() | 1;
+        latest = this;
         publish();
     }
 
@@ -185,6 +189,7 @@ final class FileLink implements Closeable {
     }
 
     private void publish() throws IOException {
+        if (latest != this) throw new IOException("Replaced by a newer link");
         own.beat++;
         ByteBuffer data = ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN);
         data.putInt(MAGIC).putInt(own.session).putInt(own.peer).putInt(own.written)

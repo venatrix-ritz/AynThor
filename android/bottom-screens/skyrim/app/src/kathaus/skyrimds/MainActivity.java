@@ -75,6 +75,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        GameFolder.closed(this);
         if (link != null) link.stop();
         if (web != null) web.destroy();
         super.onDestroy();

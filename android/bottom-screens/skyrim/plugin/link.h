@@ -155,7 +155,8 @@ private:
         const ULONGLONG now = GetTickCount64();
         if (now - publishedAt_ >= kBeatMs && !Publish()) return false;
         if (ReadPeer() && (peer_.session != own_.peer || peer_.peer != own_.session)) return false;
-        return now - peerSeenAt_ < kPeerTimeoutMs;
+        // Not "now": the peer may have been seen after it, and the unsigned difference would wrap.
+        return GetTickCount64() - peerSeenAt_ < kPeerTimeoutMs;
     }
 
     bool OpenFiles() {
