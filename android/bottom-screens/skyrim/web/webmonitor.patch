@@ -1,0 +1,302 @@
+diff --git a/src/app/config/pageRegistry.ts b/src/app/config/pageRegistry.ts
+index 17cd232..d4a9f9d 100644
+--- a/src/app/config/pageRegistry.ts
++++ b/src/app/config/pageRegistry.ts
+@@ -46,9 +46,9 @@ export const pagesRegistry: PagesRegistry = {
+             healthBase: 'ActorValue::kHealth::Base',
+             magickaBase: 'ActorValue::kMagicka::Base',
+             staminaBase: 'ActorValue::kStamina::Base',
++            name: 'Player::Name',
++            place: 'Player::Location',
+             level: 'Player::Level',
+-            xp: 'Player::XP::Current',
+-            xpNext: 'Player::XP::Next',
+             inventoryWeight: 'Player::InventoryWeight',
+             carryWeight: 'Player::CarryWeight',
+             gold: 'Inventory::Gold',
+diff --git a/src/features/settings/ui/settings-modal-content/SettingsModalContent.vue b/src/features/settings/ui/settings-modal-content/SettingsModalContent.vue
+index 69c1cf3..6db4cd9 100644
+--- a/src/features/settings/ui/settings-modal-content/SettingsModalContent.vue
++++ b/src/features/settings/ui/settings-modal-content/SettingsModalContent.vue
+@@ -1,9 +1,6 @@
+ <template>
+   <div class="settings-modal-content modal-content">
+     <theme-gamut-picker />
+-    <gfx-icons-settings />
+-    <gfx-fonts-settings />
+-    <item-thumbnails-settings />
+     <display-controls :teleport="false" />
+     <attribution-credits class="settings-modal-content__credits" />
+   </div>
+@@ -12,9 +9,6 @@
+ <script setup lang="ts">
+ import { DisplayControls, AttributionCredits } from '@/shared/ui';
+ import ThemeGamutPicker from '../theme-gamut-picker/ThemeGamutPicker.vue';
+-import GfxIconsSettings from '../gfx-icons-settings/GfxIconsSettings.vue';
+-import GfxFontsSettings from '../gfx-fonts-settings/GfxFontsSettings.vue';
+-import ItemThumbnailsSettings from '../item-thumbnails-settings/ItemThumbnailsSettings.vue';
+ </script>
+ 
+ <style scoped lang="scss">
+diff --git a/src/features/ui/items/inventory-list/InventoryList.vue b/src/features/ui/items/inventory-list/InventoryList.vue
+index 6cf102d..7097829 100644
+--- a/src/features/ui/items/inventory-list/InventoryList.vue
++++ b/src/features/ui/items/inventory-list/InventoryList.vue
+@@ -155,19 +155,7 @@ interface Props {
+ const props = withDefaults(defineProps<Props>(), {
+   modelValue: null,
+   emptyMessage: () => '...',
+-  actions: () => [
+-    {
+-      group: [
+-        {
+-          id: 'favorite',
+-          event: 'favorite',
+-          icon: 'delapouite/round-star.svg',
+-        },
+-        { id: 'hotkey', event: 'hotkey', icon: 'delapouite/keyboard.svg' },
+-      ],
+-    },
+-    { id: 'drop', event: 'drop', icon: 'delapouite/trash-can.svg' },
+-  ],
++  actions: () => [{ id: 'equip', event: 'equip', icon: 'lorc/crossed-swords.svg' }],
+   activeItem: null,
+   activeItemStats: () => [],
+   previewEffects: () => [],
+@@ -196,6 +184,12 @@ const activeInventoryItem = computed<InventoryItemData | null>(() => {
+   return item && isInventoryItem(item) ? item : null;
+ });
+ 
++// Equipping is the only action this link offers, and only for these kinds.
++const canEquip = computed(() => {
++  const kind = activeInventoryItem.value?.categoryType;
++  return kind === 'Weapon' || kind === 'Apparel' || kind === 'Ammo';
++});
++
+ const isActiveItemFavorite = computed(() => {
+   if (activeItemData.value && 'isFavorite' in activeItemData.value) {
+     return activeItemData.value.isFavorite || false;
+@@ -204,21 +198,22 @@ const isActiveItemFavorite = computed(() => {
+ });
+ 
+ const enabledActions = computed((): ToolbarActionItem[] => {
+-  return props.actions || [];
++  return canEquip.value ? props.actions : [];
+ });
+ 
+ function handleItemClick(formId: string) {
+   if (props.modelValue !== formId) {
+     // First click on new item - select it
+     emit('update:modelValue', formId);
+-  } else {
++  } else if (canEquip.value) {
+     // Repeat click on already selected item - trigger action
+     emit('item-double-click', formId);
+   }
+ }
+ 
+ function handleActionClick(actionEvent: string) {
+-  if (actionEvent === 'favorite') emit('favorite');
++  if (actionEvent === 'equip' && props.modelValue) emit('item-double-click', props.modelValue);
++  else if (actionEvent === 'favorite') emit('favorite');
+   else if (actionEvent === 'drop') emit('drop');
+   else if (actionEvent === 'hotkey') emit('hotkey');
+ }
+diff --git a/src/i18n/locales/en.json b/src/i18n/locales/en.json
+index 6e0a90c..405cff3 100644
+--- a/src/i18n/locales/en.json
++++ b/src/i18n/locales/en.json
+@@ -97,7 +97,9 @@
+         "level": "Level",
+         "experience": "Experience",
+         "carryWeight": "Carry Weight",
+-        "gold": "Gold"
++        "gold": "Gold",
++        "name": "Name",
++        "place": "Location"
+       },
+       "hotkeys": {
+         "tab": "Hotkeys",
+@@ -217,10 +219,10 @@
+     "ui": {
+       "connectionStatus": {
+         "connected": "Connected to server",
+-        "connecting": "Connecting to server...",
+-        "reconnecting": "Reconnecting to server...",
+-        "disconnected": "Disconnected from server",
+-        "failed": "Connection failed",
++        "connecting": "Waiting for Skyrim",
++        "reconnecting": "Waiting for Skyrim",
++        "disconnected": "Waiting for Skyrim",
++        "failed": "Waiting for Skyrim",
+         "failedHint": "Reconnect attempts exhausted. Try again manually.",
+         "attempt": "Attempt {current} of {total}",
+         "wsEndpoint": "WS address",
+@@ -228,7 +230,7 @@
+         "saveEndpoint": "Save",
+         "invalidEndpoint": "Enter a valid WebSocket address",
+         "reconnect": "Reconnect",
+-        "ddManaged": "Connection is managed by DroidDeck",
++        "ddManaged": "Start Skyrim on the top screen and load a save.",
+         "credits": "Credits",
+         "iconsBy": "Icons -",
+         "mapFrom": "Tamriel map -",
+diff --git a/src/i18n/locales/ru.json b/src/i18n/locales/ru.json
+index 68c2938..5c750f2 100644
+--- a/src/i18n/locales/ru.json
++++ b/src/i18n/locales/ru.json
+@@ -97,7 +97,9 @@
+         "level": "Уровень",
+         "experience": "Опыт",
+         "carryWeight": "Грузоподъёмность",
+-        "gold": "Золото"
++        "gold": "Золото",
++        "name": "Имя",
++        "place": "Место"
+       },
+       "hotkeys": {
+         "tab": "Хоткеи",
+@@ -218,10 +220,10 @@
+     "ui": {
+       "connectionStatus": {
+         "connected": "Подключено к серверу",
+-        "connecting": "Подключение к серверу...",
+-        "reconnecting": "Переподключение к серверу...",
+-        "disconnected": "Отключено от сервера",
+-        "failed": "Не удалось подключиться",
++        "connecting": "Ожидание Skyrim",
++        "reconnecting": "Ожидание Skyrim",
++        "disconnected": "Ожидание Skyrim",
++        "failed": "Ожидание Skyrim",
+         "failedHint": "Попытки переподключения исчерпаны. Попробуйте вручную.",
+         "attempt": "Попытка {current} из {total}",
+         "wsEndpoint": "Адрес WS",
+@@ -229,7 +231,7 @@
+         "saveEndpoint": "Сохранить",
+         "invalidEndpoint": "Введите корректный адрес WebSocket",
+         "reconnect": "Переподключиться",
+-        "ddManaged": "Подключение управляется DroidDeck",
++        "ddManaged": "Запустите Skyrim на верхнем экране и загрузите сохранение.",
+         "credits": "Credits",
+         "iconsBy": "Иконки -",
+         "mapFrom": "Карта Тамриэля -",
+diff --git a/src/pages/character/the-stats/TheStats.vue b/src/pages/character/the-stats/TheStats.vue
+index d4ff204..6eb005c 100644
+--- a/src/pages/character/the-stats/TheStats.vue
++++ b/src/pages/character/the-stats/TheStats.vue
+@@ -2,12 +2,16 @@
+   <div class="d-flex flex-col flex-1 justify-between">
+     <div class="list">
+       <attribute-row
+-        :label="$t('pages.character.stats.level')"
+-        :value="displayLevel"
++        :label="$t('pages.character.stats.name')"
++        :value="stats.name || '-'"
++      />
++      <attribute-row
++        :label="$t('pages.character.stats.place')"
++        :value="stats.place || '-'"
+       />
+       <attribute-row
+-        :label="$t('pages.character.stats.experience')"
+-        :value="displayExperience"
++        :label="$t('pages.character.stats.level')"
++        :value="displayLevel"
+       />
+       <attribute-row
+         :label="$t('pages.character.stats.carryWeight')"
+@@ -40,11 +44,13 @@
+ 
+ <script setup lang="ts">
+ import { StatBar, AttributeRow } from '@/shared/ui';
++import { storeToRefs } from 'pinia';
++import { useCharacterStore } from '@/stores/character/useCharacterStore';
+ import { useCharacterStatsDisplay } from '../composables/useCharacterStatsDisplay';
+ 
++const { stats } = storeToRefs(useCharacterStore());
+ const {
+   displayLevel,
+-  displayExperience,
+   displayCarryWeight,
+   displayGold,
+   healthPercentage,
+diff --git a/src/shared/ui/base/connection-status/ConnectionStatus.vue b/src/shared/ui/base/connection-status/ConnectionStatus.vue
+index 494ace7..3bccb07 100644
+--- a/src/shared/ui/base/connection-status/ConnectionStatus.vue
++++ b/src/shared/ui/base/connection-status/ConnectionStatus.vue
+@@ -24,14 +24,11 @@
+         {{ subText }}
+       </p>
+ 
+-      <!-- DroidDeck companion build: the connection is owned by the host —
+-           show the fixed endpoint for diagnostics only. -->
+       <p
+         v-if="isDroidDeck"
+         class="endpoint-fixed"
+       >
+-        {{ $t('shared.ui.connectionStatus.ddManaged') }}<br>
+-        <span class="endpoint-fixed__url">{{ wsStore.endpointUrl }}</span>
++        {{ $t('shared.ui.connectionStatus.ddManaged') }}
+       </p>
+ 
+       <form
+diff --git a/src/stores/character/lib/types.ts b/src/stores/character/lib/types.ts
+index 039bd99..523e005 100644
+--- a/src/stores/character/lib/types.ts
++++ b/src/stores/character/lib/types.ts
+@@ -1,4 +1,6 @@
+ export interface CharacterStats {
++  name?: string | null;
++  place?: string | null;
+   health?: number | null;
+   magicka?: number | null;
+   stamina?: number | null;
+diff --git a/src/stores/use-navigation-store/useNavigationStore.ts b/src/stores/use-navigation-store/useNavigationStore.ts
+index 1f7eaae..4f4e80d 100644
+--- a/src/stores/use-navigation-store/useNavigationStore.ts
++++ b/src/stores/use-navigation-store/useNavigationStore.ts
+@@ -28,7 +28,9 @@ export const useNavigationStore = defineStore('navigation', () => {
+     {
+       id: 'character',
+       label: t('app.tabs.character.label'),
+-      subTabs: subTabsMap.value.character.map((s) => ({
++      subTabs: subTabsMap.value.character
++        .filter((s) => s.id !== 'hotkeys' || systemStore.isFeatureProvided(FEATURES.PLAYER_HOTKEYS))
++        .map((s) => ({
+         ...s,
+         label: s.label ?? t(`pages.character.${s.id}.tab`),
+       })),
+@@ -38,11 +40,15 @@ export const useNavigationStore = defineStore('navigation', () => {
+       label: t('app.tabs.inventory.label'),
+       subTabs: subTabsMap.value.inventory,
+     },
+-    {
+-      id: 'magic',
+-      label: t('app.tabs.magic.label'),
+-      subTabs: subTabsMap.value.magic,
+-    },
++    ...(systemStore.isFeatureProvided(FEATURES.MAGIC)
++      ? [
++          {
++            id: 'magic',
++            label: t('app.tabs.magic.label'),
++            subTabs: subTabsMap.value.magic,
++          },
++        ]
++      : []),
+     ...(systemStore.isFeatureProvided(FEATURES.PLAYER_QUESTS)
+       ? [
+           {
+diff --git a/vite.ddcompanion.config.mjs b/vite.ddcompanion.config.mjs
+index 24be013..c6fd5ac 100644
+--- a/vite.ddcompanion.config.mjs
++++ b/vite.ddcompanion.config.mjs
+@@ -110,7 +110,7 @@ function transformCompanionHtml() {
+       out = out.replace(
+         '</head>',
+         '  <!-- DroidDeck bridge: must load before the app bundle -->\n'
+-          + '  <script src="/droiddeck/bridge.js"></script>\n'
++          + '  <script src="./bridge.js"></script>\n'
+           + '</head>'
+       );
+       return out;

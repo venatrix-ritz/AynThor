@@ -1,0 +1,316 @@
+diff --git a/clients/android/app/src/main/AndroidManifest.xml b/clients/android/app/src/main/AndroidManifest.xml
+index 13438a8..667cba4 100644
+--- a/clients/android/app/src/main/AndroidManifest.xml
++++ b/clients/android/app/src/main/AndroidManifest.xml
+@@ -24,5 +24,12 @@
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity>
++        <activity
++            android:name=".ui.GiveFocusBackActivity"
++            android:excludeFromRecents="true"
++            android:exported="false"
++            android:noHistory="true"
++            android:taskAffinity=""
++            android:theme="@android:style/Theme.NoDisplay" />
+     </application>
+ </manifest>
+diff --git a/clients/android/app/src/main/java/io/github/projectbarry/onicompanion/MainActivity.kt b/clients/android/app/src/main/java/io/github/projectbarry/onicompanion/MainActivity.kt
+index 47351e2..8b3d8b5 100644
+--- a/clients/android/app/src/main/java/io/github/projectbarry/onicompanion/MainActivity.kt
++++ b/clients/android/app/src/main/java/io/github/projectbarry/onicompanion/MainActivity.kt
+@@ -14,6 +14,8 @@ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.getValue
+ import com.journeyapps.barcodescanner.ScanContract
+ import com.journeyapps.barcodescanner.ScanOptions
++import io.github.projectbarry.onicompanion.ui.GameFocus
++import io.github.projectbarry.onicompanion.ui.KeepGameFocus
+ import io.github.projectbarry.onicompanion.ui.MainViewModel
+ import io.github.projectbarry.onicompanion.ui.OniTheme
+ import io.github.projectbarry.onicompanion.ui.Route
+@@ -34,18 +36,23 @@ class MainActivity : ComponentActivity() {
+                     vm.onTreePicked(if (r.resultCode == RESULT_OK) r.data?.data else null, r.data?.flags ?: 0)
+                 }
+                 BackHandler(enabled = vm.route !is Route.Devices) { vm.home() }
+-                RootScreen(vm, onPickFolder = {
++                KeepGameFocus(vm.besideGame) { RootScreen(vm, onPickFolder = {
+                     pick.launch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION))
+                 }, hasSecondDisplay = Displays.secondary(this@MainActivity) != null, onScan = {
+                     scan.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                         .setPrompt("Scan the QR code in Connect a phone").setBeepEnabled(false).setOrientationLocked(false))
+-                })
++                }) }
+             }
+         }
+     }
+ 
+     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); handleDebugIntent() }
+ 
++    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
++        super.onTopResumedActivityChanged(isTopResumedActivity)
++        GameFocus.onTop = isTopResumedActivity
++    }
++
+     override fun onStart() { super.onStart(); vm.startDiscovery(); vm.appVisible(true) }
+     override fun onStop() { vm.stopDiscovery(); vm.appVisible(false); super.onStop() }
+ 
+diff --git a/clients/android/app/src/main/java/io/github/projectbarry/onicompanion/ui/Blocks.kt b/clients/android/app/src/main/java/io/github/projectbarry/onicompanion/ui/Blocks.kt
+index ecd83f4..7f79332 100644
+--- a/clients/android/app/src/main/java/io/github/projectbarry/onicompanion/ui/Blocks.kt
++++ b/clients/android/app/src/main/java/io/github/projectbarry/onicompanion/ui/Blocks.kt
+@@ -763,7 +763,7 @@ private fun FormBlockView(b: Block.Form) {
+                             contentAlignment = Alignment.CenterStart,
+                         ) {
+                             BasicTextField(
+-                                values[f.name] ?: "", { values[f.name] = it }, Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
++                                values[f.name] ?: "", { values[f.name] = it }, Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.typingField(),
+                                 singleLine = true, textStyle = TextStyle(color = th.text, fontSize = BODY.bsp, fontFamily = bodyFamily()),
+                                 cursorBrush = SolidColor(th.accent), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                             )
+diff --git a/clients/android/app/src/main/java/io/github/projectbarry/onicompanion/ui/GameFocus.kt b/clients/android/app/src/main/java/io/github/projectbarry/onicompanion/ui/GameFocus.kt
+new file mode 100644
+index 0000000..32f0733
+--- /dev/null
++++ b/clients/android/app/src/main/java/io/github/projectbarry/onicompanion/ui/GameFocus.kt
+@@ -0,0 +1,94 @@
++package io.github.projectbarry.onicompanion.ui
++
++import android.app.Activity
++import android.app.ActivityOptions
++import android.content.Intent
++import android.os.Bundle
++import android.view.Display
++import android.view.WindowManager
++import androidx.compose.foundation.gestures.awaitEachGesture
++import androidx.compose.foundation.gestures.awaitFirstDown
++import androidx.compose.foundation.layout.Box
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.focus.onFocusChanged
++import androidx.compose.ui.input.pointer.PointerEventPass
++import androidx.compose.ui.input.pointer.pointerInput
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.platform.LocalFocusManager
++import androidx.compose.ui.platform.LocalSoftwareKeyboardController
++import androidx.compose.ui.platform.LocalWindowInfo
++import kotlinx.coroutines.delay
++
++/**
++ * On the second screen beside the game, a touch would give this window the focus and the game would lose its buttons.
++ * So the window takes no focus there, except while a text field is in use, and the focus goes back afterwards.
++ */
++object GameFocus {
++    var typing by mutableStateOf(false)
++    /** This app is the one Android sends the buttons to (MainActivity.onTopResumedActivityChanged). */
++    var onTop by mutableStateOf(false)
++    internal var touchedField = false
++
++    /** Android moves the focus to another display only for a touch or a started activity, so an empty one is started there. */
++    fun giveBack(a: Activity) {
++        if (onSecondDisplay(a)) start(a, GiveFocusBackActivity::class.java, Intent.FLAG_ACTIVITY_NEW_TASK, Display.DEFAULT_DISPLAY)
++    }
++
++    /** The keyboard only opens for the display that has the focus. */
++    fun take(a: Activity) {
++        @Suppress("DEPRECATION") val here = a.windowManager.defaultDisplay.displayId
++        if (onSecondDisplay(a)) start(a, a.javaClass, Intent.FLAG_ACTIVITY_SINGLE_TOP, here)
++    }
++
++    private fun start(a: Activity, target: Class<out Activity>, flag: Int, display: Int) {
++        a.startActivity(Intent(a, target).addFlags(flag or Intent.FLAG_ACTIVITY_NO_ANIMATION),
++            ActivityOptions.makeBasic().setLaunchDisplayId(display).toBundle())
++    }
++
++    @Suppress("DEPRECATION")
++    internal fun onSecondDisplay(a: Activity) = a.windowManager.defaultDisplay.displayId != Display.DEFAULT_DISPLAY
++}
++
++class GiveFocusBackActivity : Activity() {
++    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); finish() }
++}
++
++/** For every text field: typing starts when it is focused and ends with a touch outside it. */
++fun Modifier.typingField(): Modifier = this
++    .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(false, PointerEventPass.Initial); GameFocus.touchedField = true } }
++    .onFocusChanged { GameFocus.typing = it.isFocused }
++
++@Composable
++fun KeepGameFocus(besideGame: Boolean, content: @Composable () -> Unit) {
++    val activity = LocalContext.current as Activity
++    val focus = LocalFocusManager.current
++    val keyboard = LocalSoftwareKeyboardController.current
++    val windowFocused = LocalWindowInfo.current.isWindowFocused
++    val typing = GameFocus.typing
++
++    val onTop = GameFocus.onTop
++    LaunchedEffect(besideGame, typing, onTop) {
++        val flag = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
++        if (besideGame && !typing && GameFocus.onSecondDisplay(activity)) {
++            activity.window.addFlags(flag)
++            if (onTop) { delay(300); GameFocus.giveBack(activity) }   // after Android has finished opening this activity
++        } else {
++            activity.window.clearFlags(flag)
++            if (besideGame && typing) GameFocus.take(activity)
++        }
++    }
++    LaunchedEffect(typing, windowFocused) { if (typing && windowFocused) keyboard?.show() }
++    Box(Modifier.pointerInput(Unit) {
++        awaitEachGesture {
++            awaitFirstDown(false, PointerEventPass.Initial)
++            GameFocus.touchedField = false
++            awaitPointerEvent(PointerEventPass.Final)
++            if (GameFocus.typing && !GameFocus.touchedField) focus.clearFocus()
++        }
++    }) { content() }
++}
+diff --git a/clients/android/app/src/main/java/io/github/projectbarry/onicompanion/ui/LocalScreens.kt b/clients/android/app/src/main/java/io/github/projectbarry/onicompanion/ui/LocalScreens.kt
+index f1c1a09..a38fdc4 100644
+--- a/clients/android/app/src/main/java/io/github/projectbarry/onicompanion/ui/LocalScreens.kt
++++ b/clients/android/app/src/main/java/io/github/projectbarry/onicompanion/ui/LocalScreens.kt
+@@ -4,6 +4,8 @@ import androidx.compose.foundation.clickable
+ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Box
+ import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.ExperimentalLayoutApi
++import androidx.compose.foundation.layout.FlowRow
+ import androidx.compose.foundation.layout.Row
+ import androidx.compose.foundation.layout.Spacer
+ import androidx.compose.foundation.layout.fillMaxSize
+@@ -31,6 +33,7 @@ import androidx.compose.ui.unit.dp
+ fun driveSteps(emulator: String?): List<String> {
+     val drive = "Make one Wine drive (D: to Z:) point at the Android folder that contains ONICompanion."
+     val where = when (emulator) {
++        "OxyDroid" -> "Allow OxyDroid all files access: Android settings, Apps, OxyDroid, Permissions. The mod shares the colony through this folder."
+         "Winlator" -> "Winlator: open the container's settings and find Drives (it maps D: to the Downloads folder by default). Point a drive at the folder that contains ONICompanion."
+         "GameNative" -> "GameNative: open the game's container settings and find the drives setting. $drive"
+         "GameHub" -> "GameHub: open the game's settings and look for storage or drive options. $drive"
+@@ -39,7 +42,8 @@ fun driveSteps(emulator: String?): List<String> {
+     return listOf(
+         "Press Choose folder below. In the picker, open the menu, choose New folder, name it ONICompanion and press Use this folder. It must be at the top of the internal storage.",
+         where,
+-        "Install the ONI Companion Link mod in the game and turn it on. Start ONI and load a colony.",
++        if (emulator == "OxyDroid") "In OxyDroid, open Mods, choose your game and install the ONI Companion Link ZIP. Start ONI and load a colony."
++        else "Install the ONI Companion Link mod in the game and turn it on. Start ONI and load a colony.",
+         "This screen continues by itself when the game writes its first files.",
+     )
+ }
+@@ -48,10 +52,11 @@ fun driveSteps(emulator: String?): List<String> {
+ fun LocalSetupScreen(r: Route.LocalSetup, vm: MainViewModel, onPick: () -> Unit) {
+     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+         item { Text("This device", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 20.dp)) }
+-        item { Text("Show the colony here while ONI runs in an emulator app on this device. Nothing leaves the device.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+-        item { Text("Which emulator app runs ONI?", style = MaterialTheme.typography.titleMedium) }
++        item { Text("Show the colony here while ONI runs on this device. Nothing leaves the device.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
++        item { Text("Which app runs ONI?", style = MaterialTheme.typography.titleMedium) }
+         item {
+-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++            @OptIn(ExperimentalLayoutApi::class)
++            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                 vm.emulators.forEach { n -> FilterChip(selected = r.emulator == n, onClick = { vm.chooseEmulator(n) }, label = { Text(n) }) }
+             }
+         }
+@@ -86,7 +91,7 @@ fun LocalCard(vm: MainViewModel, hasSecondDisplay: Boolean) {
+             Text("This device", style = MaterialTheme.typography.titleMedium)
+             when (vm.localState) {
+                 LocalState.None -> {
+-                    Text("ONI runs in an emulator app on this device.", color = MaterialTheme.colorScheme.onSurfaceVariant)
++                    Text("ONI runs on this device.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                     TextButton(onClick = { vm.startLocalSetup() }) { Text("Set up") }
+                 }
+                 LocalState.Granted -> {
+diff --git a/clients/android/app/src/main/java/io/github/projectbarry/onicompanion/ui/MainViewModel.kt b/clients/android/app/src/main/java/io/github/projectbarry/onicompanion/ui/MainViewModel.kt
+index ed70367..a17b144 100644
+--- a/clients/android/app/src/main/java/io/github/projectbarry/onicompanion/ui/MainViewModel.kt
++++ b/clients/android/app/src/main/java/io/github/projectbarry/onicompanion/ui/MainViewModel.kt
+@@ -75,7 +75,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
+     private var autoOpened = false
+     var localState by mutableStateOf(LocalState.None); private set
+     var bottomScreen by mutableStateOf(localStore.bottomScreen); private set
+-    val emulators = listOf("Winlator", "GameNative", "GameHub", "Other")
++    /** The game runs on this device: its window must keep the focus while the bottom screen is used. */
++    val besideGame get() = route is Route.LocalWaiting || (route as? Route.Service)?.title == LOCAL_TITLE
++    val emulators = listOf("OxyDroid", "Winlator", "GameNative", "GameHub", "Other")
+ 
+     init { detectLocal() }
+ 
+diff --git a/clients/android/app/src/main/java/io/github/projectbarry/onicompanion/ui/Oni.kt b/clients/android/app/src/main/java/io/github/projectbarry/onicompanion/ui/Oni.kt
+index e814d56..03dec69 100644
+--- a/clients/android/app/src/main/java/io/github/projectbarry/onicompanion/ui/Oni.kt
++++ b/clients/android/app/src/main/java/io/github/projectbarry/onicompanion/ui/Oni.kt
+@@ -423,6 +423,7 @@ fun NavRow(title: String, subtitle: String? = null, badge: String? = null, modif
+ @Composable
+ fun SearchField(value: String, placeholder: String, onChange: (String) -> Unit, modifier: Modifier = Modifier, onDone: () -> Unit = {}) {
+     val th = theme()
++    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+     var focused by remember { mutableStateOf(false) }
+     Box(
+         modifier.fillMaxWidth().heightIn(min = 88.bp).clip(radius()).background(th.panel)
+@@ -433,12 +434,12 @@ fun SearchField(value: String, placeholder: String, onChange: (String) -> Unit,
+             Box(Modifier.weight(1f).padding(start = 28.bp)) {
+                 if (value.isEmpty()) OText(placeholder, color = th.muted)
+                 BasicTextField(
+-                    value, onChange, Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
++                    value, onChange, Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.typingField(),
+                     singleLine = true,
+                     textStyle = TextStyle(color = th.text, fontSize = BODY.bsp, fontFamily = bodyFamily()),
+                     cursorBrush = SolidColor(th.accent),
+                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+-                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { onDone() }),
++                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { onDone(); focus.clearFocus() }),
+                 )
+             }
+             if (value.isNotEmpty()) {
+diff --git a/mod/src/LocalMode.cs b/mod/src/LocalMode.cs
+index c5d19cc..3c42d3a 100644
+--- a/mod/src/LocalMode.cs
++++ b/mod/src/LocalMode.cs
+@@ -23,6 +23,8 @@ namespace OniCompanionLink
+     internal static class LocalMode
+     {
+         public const string FolderName = "ONICompanion";
++        /// <summary>Android shared storage, for a native Android port of the game (OxyDroid). No other system has this path.</summary>
++        public const string AndroidDir = "/storage/emulated/0/" + FolderName;
+ 
+         [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)] private static extern IntPtr GetModuleHandleA(string name);
+         [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)] private static extern IntPtr GetProcAddress(IntPtr module, string name);
+@@ -60,6 +62,13 @@ namespace OniCompanionLink
+             return null;
+         }
+ 
++        /// <summary>The companion folder in Android shared storage when it holds a valid marker, or null.</summary>
++        public static string FindAndroidDir(Func<string, bool> exists, Func<string, string> read)
++        {
++            string marker = AndroidDir + "/marker.json";
++            return exists(marker) && ValidMarker(read, marker) == null ? AndroidDir + "/companion" : null;
++        }
++
+         private static string ValidMarker(Func<string, string> read, string path)
+         {
+             try
+@@ -77,6 +86,8 @@ namespace OniCompanionLink
+ 
+         public static string FindCompanionDir(out string why)
+         {
++            string android = FindAndroidDir(File.Exists, File.ReadAllText);
++            if (android != null) { why = "marker in Android shared storage"; return android; }
+             if (!RunsUnderWine()) { why = "not under Wine"; return null; }
+             return FindCompanionDir(File.Exists, delegate (string p) { return File.ReadAllText(p, Encoding.UTF8); }, out why);
+         }
+diff --git a/mod/tests/ConnectTest/Program.cs b/mod/tests/ConnectTest/Program.cs
+index 1bf3463..d1c63d4 100644
+--- a/mod/tests/ConnectTest/Program.cs
++++ b/mod/tests/ConnectTest/Program.cs
+@@ -69,6 +69,9 @@ internal static class Program
+         Check(dir == null, "C: and A: are never probed");
+         dir = LocalMode.FindCompanionDir(p => true, p => "garbage", out why);
+         Check(dir == null, "unreadable marker: null (" + why + ")");
++        Check(LocalMode.FindAndroidDir(p => p == "/storage/emulated/0/ONICompanion/marker.json", p => marker) == "/storage/emulated/0/ONICompanion/companion", "Android: marker in shared storage gives its companion folder");
++        Check(LocalMode.FindAndroidDir(p => false, p => marker) == null, "Android: no marker gives null");
++        Check(LocalMode.FindAndroidDir(p => true, p => "{\"schema\":1,\"app\":\"other\"}") == null, "Android: another app's marker gives null");
+         Check(!LocalMode.RunsUnderWine(), "this machine is not Wine");
+ 
+         Console.WriteLine(failures == 0 ? "ALL OK" : failures + " FAILED");

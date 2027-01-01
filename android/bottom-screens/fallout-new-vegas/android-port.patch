@@ -1,0 +1,1590 @@
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 1d56c94..ce5c0bb 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -1,5 +1,6 @@
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+     <uses-permission android:name="android.permission.INTERNET" />
++    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+ 
+     <application
+         android:allowBackup="false"
+@@ -18,5 +19,8 @@
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity>
++        <activity android:name=".GiveFocusBackActivity" android:exported="false" android:noHistory="true"
++            android:excludeFromRecents="true" android:taskAffinity=""
++            android:theme="@android:style/Theme.NoDisplay" />
+     </application>
+ </manifest>
+diff --git a/app/src/main/java/com/fnvds/companion/FileLink.java b/app/src/main/java/com/fnvds/companion/FileLink.java
+new file mode 100644
+index 0000000..33cb4bb
+--- /dev/null
++++ b/app/src/main/java/com/fnvds/companion/FileLink.java
+@@ -0,0 +1,214 @@
++package com.fnvds.companion;
++
++import java.io.Closeable;
++import java.io.File;
++import java.io.IOException;
++import java.io.InputStream;
++import java.io.OutputStream;
++import java.io.RandomAccessFile;
++import java.nio.ByteBuffer;
++import java.nio.ByteOrder;
++
++/** The companion's end of the two shared files described in native/link.h. */
++final class FileLink implements Closeable {
++    private static final int MAGIC = 0x314B4C46;
++    private static final int HEADER_BYTES = 4096;
++    private static final int GAME_RING = 1 << 20;
++    private static final int APP_RING = 1 << 16;
++    private static final long PEER_TIMEOUT_MS = 6000;
++    private static final long BEAT_MS = 250;
++
++    private static final class Header {
++        int session, peer, written, read, beat;
++
++        int sum() {
++            return MAGIC ^ (session * 3) ^ (peer * 5) ^ (written * 7) ^ (read * 11) ^ (beat * 13);
++        }
++    }
++
++    /** Two open links would overwrite each other's header, and the game would see its companion vanish. */
++    private static volatile FileLink latest;
++
++    private final RandomAccessFile app;
++    private final RandomAccessFile game;
++    private final Header own = new Header();
++    private Header peer = new Header();
++    private long peerSeenAt;
++    private long publishedAt;
++    private boolean linked;
++    private int endedSession;
++
++    FileLink(File gameFolder) throws IOException {
++        File folder = new File(gameFolder, "FNVDS");
++        if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException("No access to " + folder);
++        app = new RandomAccessFile(new File(folder, "app.link"), "rw");
++        try {
++            game = new RandomAccessFile(new File(folder, "game.link"), "rw");
++        } catch (IOException error) {
++            app.close();
++            throw error;
++        }
++        if (app.length() < HEADER_BYTES + APP_RING) app.setLength(HEADER_BYTES + APP_RING);
++        own.session = (int) System.nanoTime() | 1;
++        latest = this;
++        publish();
++    }
++
++    /** Announces the companion and waits up to waitMs for the game to open a stream. */
++    synchronized boolean accept(long waitMs) throws IOException {
++        long until = now() + waitMs;
++        while (now() < until) {
++            if (now() - publishedAt >= BEAT_MS) publish();
++            Header next = readPeer();
++            if (next != null && next.peer == own.session && next.session != endedSession) {
++                own.peer = next.session;
++                own.written = 0;
++                own.read = 0;
++                peer = next;
++                peerSeenAt = now();
++                linked = true;
++                publish();
++                return true;
++            }
++            pause(100);
++        }
++        return false;
++    }
++
++    InputStream input() {
++        return new InputStream() {
++            @Override
++            public int read() throws IOException {
++                byte[] one = new byte[1];
++                return read(one, 0, 1) < 0 ? -1 : one[0] & 0xFF;
++            }
++
++            @Override
++            public int read(byte[] target, int offset, int length) throws IOException {
++                if (length == 0) return 0;
++                for (;;) {
++                    synchronized (FileLink.this) {
++                        if (!alive()) return -1;
++                        int waiting = peer.written - own.read;
++                        if (waiting < 0 || waiting > GAME_RING) return -1;
++                        if (waiting > 0) {
++                            int at = own.read & (GAME_RING - 1);
++                            int part = Math.min(length, Math.min(waiting, GAME_RING - at));
++                            game.seek(HEADER_BYTES + at);
++                            game.readFully(target, offset, part);
++                            own.read += part;
++                            publish();
++                            return part;
++                        }
++                    }
++                    pause(15);
++                }
++            }
++        };
++    }
++
++    OutputStream output() {
++        return new OutputStream() {
++            @Override
++            public void write(int value) throws IOException {
++                write(new byte[] {(byte) value}, 0, 1);
++            }
++
++            @Override
++            public void write(byte[] source, int offset, int length) throws IOException {
++                while (length > 0) {
++                    synchronized (FileLink.this) {
++                        if (!alive()) throw new IOException("The game closed the link");
++                        int space = APP_RING - (own.written - peer.read);
++                        int at = own.written & (APP_RING - 1);
++                        int part = Math.min(length, Math.min(space, APP_RING - at));
++                        if (part > 0) {
++                            app.seek(HEADER_BYTES + at);
++                            app.write(source, offset, part);
++                            own.written += part;
++                            publish();
++                            offset += part;
++                            length -= part;
++                            continue;
++                        }
++                    }
++                    pause(5);
++                }
++            }
++        };
++    }
++
++    /** Ends the current stream; accept() may open the next one. */
++    synchronized void drop() throws IOException {
++        linked = false;
++        endedSession = own.peer;
++        own.peer = 0;
++        publish();
++    }
++
++    @Override
++    public synchronized void close() throws IOException {
++        linked = false;
++        try {
++            app.close();
++        } finally {
++            game.close();
++        }
++    }
++
++    private boolean alive() throws IOException {
++        if (!linked) return false;
++        if (now() - publishedAt >= BEAT_MS) publish();
++        Header next = readPeer();
++        if (next != null) {
++            if (next.session != own.peer || next.peer != own.session) return false;
++            if (next.beat != peer.beat) peerSeenAt = now();
++            peer = next;
++        }
++        return now() - peerSeenAt < PEER_TIMEOUT_MS;
++    }
++
++    private Header readPeer() throws IOException {
++        byte[] raw = new byte[28];
++        game.seek(0);
++        int done = 0;
++        while (done < raw.length) {
++            int part = game.read(raw, done, raw.length - done);
++            if (part < 0) return null;
++            done += part;
++        }
++        ByteBuffer data = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
++        if (data.getInt() != MAGIC) return null;
++        Header header = new Header();
++        header.session = data.getInt();
++        header.peer = data.getInt();
++        header.written = data.getInt();
++        header.read = data.getInt();
++        header.beat = data.getInt();
++        return data.getInt() == header.sum() ? header : null;
++    }
++
++    private void publish() throws IOException {
++        if (latest != this) throw new IOException("Replaced by a newer link");
++        own.beat++;
++        ByteBuffer data = ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN);
++        data.putInt(MAGIC).putInt(own.session).putInt(own.peer).putInt(own.written)
++                .putInt(own.read).putInt(own.beat).putInt(own.sum());
++        app.seek(0);
++        app.write(data.array());
++        publishedAt = now();
++    }
++
++    private static long now() {
++        return System.nanoTime() / 1_000_000;
++    }
++
++    private static void pause(long ms) throws IOException {
++        try {
++            Thread.sleep(ms);
++        } catch (InterruptedException stopped) {
++            Thread.currentThread().interrupt();
++            throw new IOException("Stopped");
++        }
++    }
++}
+diff --git a/app/src/main/java/com/fnvds/companion/GameFolder.java b/app/src/main/java/com/fnvds/companion/GameFolder.java
+new file mode 100644
+index 0000000..798f4ad
+--- /dev/null
++++ b/app/src/main/java/com/fnvds/companion/GameFolder.java
+@@ -0,0 +1,82 @@
++package com.fnvds.companion;
++
++import android.app.Activity;
++import android.app.ActivityOptions;
++import android.content.Intent;
++import android.hardware.display.DisplayManager;
++import android.net.Uri;
++import android.os.Build;
++import android.os.Environment;
++import android.provider.Settings;
++import android.view.Display;
++
++import java.io.File;
++
++/** Finds the Android port's Fallout: New Vegas folder and puts the companion on the second screen. */
++final class GameFolder {
++    private static final String[] PARENTS = {"", "Shared/AndroidGames", "home/armada/Shared/AndroidGames", "Download"};
++    private static final String[] NAMES = {"Fallout New Vegas", "FalloutNV"};
++
++    private static Activity shown;
++
++    private GameFolder() {
++    }
++
++    /** The folder the port used last: it keeps its log in port/log.txt next to the game. */
++    static File find(Activity activity) {
++        File best = null;
++        long bestTime = -1;
++        File[] storages = {Environment.getExternalStorageDirectory()};
++        File[] volumes = new File("/storage").listFiles();
++        for (File[] group : new File[][] {storages, volumes == null ? new File[0] : volumes}) {
++            for (File storage : group) {
++                for (String parent : PARENTS) {
++                    for (String name : NAMES) {
++                        File folder = new File(new File(storage, parent), name);
++                        if (!new File(folder, "FalloutNV.exe").exists()) continue;
++                        long time = new File(folder, "port/log.txt").lastModified();
++                        if (time > bestTime) {
++                            best = folder;
++                            bestTime = time;
++                        }
++                    }
++                }
++            }
++        }
++        return best;
++    }
++
++    static void askForAccess(Activity activity) {
++        if (Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()) return;
++        activity.startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
++                Uri.parse("package:" + activity.getPackageName())));
++    }
++
++    static boolean moveToSecondScreen(Activity activity) {
++        if (activity.getWindowManager().getDefaultDisplay().getDisplayId() != Display.DEFAULT_DISPLAY) {
++            showOnly(activity);
++            return false;
++        }
++        for (Display display : activity.getSystemService(DisplayManager.class)
++                .getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)) {
++            Intent again = new Intent(activity, activity.getClass())
++                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
++            activity.startActivity(again, ActivityOptions.makeBasic()
++                    .setLaunchDisplayId(display.getDisplayId()).toBundle());
++            activity.finish();
++            return true;
++        }
++        showOnly(activity);
++        return false;
++    }
++
++    /** Opening the companion again replaces the copy that is already there. */
++    private static void showOnly(Activity activity) {
++        if (shown != null && shown != activity) shown.finishAndRemoveTask();
++        shown = activity;
++    }
++
++    static void closed(Activity activity) {
++        if (shown == activity) shown = null;
++    }
++}
+diff --git a/app/src/main/java/com/fnvds/companion/GiveFocusBackActivity.java b/app/src/main/java/com/fnvds/companion/GiveFocusBackActivity.java
+new file mode 100644
+index 0000000..497767d
+--- /dev/null
++++ b/app/src/main/java/com/fnvds/companion/GiveFocusBackActivity.java
+@@ -0,0 +1,42 @@
++package com.fnvds.companion;
++
++import android.app.Activity;
++import android.app.ActivityOptions;
++import android.content.Intent;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.SystemClock;
++import android.view.Display;
++
++/** Android sends the buttons to another display only after a touch or a started activity there, so this empty one is started. */
++public final class GiveFocusBackActivity extends Activity {
++    private static final long AFTER_OPENING_MS = 300;
++    /** Another app that keeps pulling the buttons down must not make this run nonstop. */
++    private static final long AT_MOST_EVERY_MS = 2000;
++    private static final Handler HANDLER = new Handler(Looper.getMainLooper());
++    private static long lastTime = -AT_MOST_EVERY_MS;
++
++    static void onTopChanged(Activity companion, boolean onTop) {
++        HANDLER.removeCallbacksAndMessages(null);
++        if (!onTop) return;
++        long wait = lastTime + AT_MOST_EVERY_MS - SystemClock.elapsedRealtime();
++        HANDLER.postDelayed(() -> start(companion), Math.max(AFTER_OPENING_MS, wait));
++    }
++
++    @SuppressWarnings("deprecation")
++    private static void start(Activity companion) {
++        if (companion.isFinishing()
++                || companion.getWindowManager().getDefaultDisplay().getDisplayId() == Display.DEFAULT_DISPLAY) return;
++        lastTime = SystemClock.elapsedRealtime();
++        companion.startActivity(new Intent(companion, GiveFocusBackActivity.class)
++                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION),
++                ActivityOptions.makeBasic().setLaunchDisplayId(Display.DEFAULT_DISPLAY).toBundle());
++    }
++
++    @Override
++    protected void onCreate(Bundle state) {
++        super.onCreate(state);
++        finish();
++    }
++}
+diff --git a/app/src/main/java/com/fnvds/companion/MainActivity.java b/app/src/main/java/com/fnvds/companion/MainActivity.java
+index 8a0143a..d4819ac 100644
+--- a/app/src/main/java/com/fnvds/companion/MainActivity.java
++++ b/app/src/main/java/com/fnvds/companion/MainActivity.java
+@@ -34,6 +34,7 @@ import android.widget.ScrollView;
+ import android.widget.SeekBar;
+ import android.widget.TextView;
+ 
++import java.io.File;
+ import java.io.InputStream;
+ import java.io.ByteArrayInputStream;
+ import java.io.ByteArrayOutputStream;
+@@ -41,6 +42,7 @@ import java.io.BufferedReader;
+ import java.io.BufferedWriter;
+ import java.io.IOException;
+ import java.io.InputStreamReader;
++import java.io.OutputStream;
+ import java.io.OutputStreamWriter;
+ import java.net.InetAddress;
+ import java.net.ServerSocket;
+@@ -349,6 +351,8 @@ public final class MainActivity extends Activity {
+     @Override
+     protected void onCreate(Bundle state) {
+         super.onCreate(state);
++        if (GameFolder.moveToSecondScreen(this)) return;
++        GameFolder.askForAccess(this);
+         // Keep gamepad/key focus with the game on the other display; direct touch still works.
+         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+         getWindow().getDecorView().setSystemUiVisibility(
+@@ -3016,6 +3020,52 @@ public final class MainActivity extends Activity {
+         Thread worker = new Thread(this::serve, "FNVDS-Local-Bridge");
+         worker.setDaemon(true);
+         worker.start();
++        Thread files = new Thread(this::serveFiles, "FNVDS-File-Bridge");
++        files.setDaemon(true);
++        files.start();
++    }
++
++    private void serveFiles() {
++        while (running) {
++            File folder = GameFolder.find(this);
++            if (folder == null) {
++                pauseBridge(3000);
++                continue;
++            }
++            try (FileLink link = new FileLink(folder)) {
++                while (running) {
++                    if (!link.accept(3000)) continue;
++                    try {
++                        handleClient(link.input(), link.output(), null);
++                    } catch (IOException error) {
++                        if (running) showConnection("LINK INTERRUPTED");
++                    } finally {
++                        releaseClient();
++                        link.drop();
++                    }
++                }
++            } catch (IOException error) {
++                Log.w("FNVDS", "File bridge: " + error);
++                pauseBridge(3000);
++            }
++        }
++    }
++
++    private void pauseBridge(long ms) {
++        try {
++            Thread.sleep(ms);
++        } catch (InterruptedException stopped) {
++            Thread.currentThread().interrupt();
++        }
++    }
++
++    private void releaseClient() {
++        bridgeOutput = null;
++        runOnUiThread(() -> {
++            dropItemPending = false;
++            lastDropResultSequence = 0;
++        });
++        notesRequested = false;
+     }
+ 
+     private void serve() {
+@@ -3026,7 +3076,8 @@ public final class MainActivity extends Activity {
+             while (running) {
+                 try (Socket client = server.accept()) {
+                     activeSocket = client;
+-                    handleClient(client);
++                    client.setSoTimeout(5000);
++                    handleClient(client.getInputStream(), client.getOutputStream(), client);
+                 } catch (SocketException closed) {
+                     if (running) {
+                         showConnection("LINK INTERRUPTED");
+@@ -3037,12 +3088,7 @@ public final class MainActivity extends Activity {
+                     }
+                 } finally {
+                     activeSocket = null;
+-                    bridgeOutput = null;
+-                    runOnUiThread(() -> {
+-                        dropItemPending = false;
+-                        lastDropResultSequence = 0;
+-                    });
+-                    notesRequested = false;
++                    releaseClient();
+                 }
+             }
+         } catch (IOException error) {
+@@ -3052,12 +3098,11 @@ public final class MainActivity extends Activity {
+         }
+     }
+ 
+-    private void handleClient(Socket client) throws IOException {
+-        client.setSoTimeout(5000);
++    private void handleClient(InputStream source, OutputStream target, Socket client) throws IOException {
+         BufferedReader input = new BufferedReader(new InputStreamReader(
+-                client.getInputStream(), StandardCharsets.UTF_8));
++                source, StandardCharsets.UTF_8));
+         BufferedWriter output = new BufferedWriter(new OutputStreamWriter(
+-                client.getOutputStream(), StandardCharsets.UTF_8));
++                target, StandardCharsets.UTF_8));
+         String hello = input.readLine();
+         // Publish the command writer only after both handshake messages have been validated.
+         if (!"HELLO FNVDS/1".equals(hello)) {
+@@ -3071,7 +3116,7 @@ public final class MainActivity extends Activity {
+             showConnection("HANDSHAKE FAILED");
+             return;
+         }
+-        client.setSoTimeout(0);
++        if (client != null) client.setSoTimeout(0);
+         bridgeOutput = output;
+         if (localMapSelected && selectedSection == 2 && selectedSubsection == 0) {
+             sendBridgeCommand("LOCALON");
+@@ -6036,8 +6081,15 @@ public final class MainActivity extends Activity {
+         }
+     }
+ 
++    @Override
++    public void onTopResumedActivityChanged(boolean onTop) {
++        super.onTopResumedActivityChanged(onTop);
++        GiveFocusBackActivity.onTopChanged(this, onTop);
++    }
++
+     @Override
+     protected void onDestroy() {
++        GameFolder.closed(this);
+         running = false;
+         if (contentDialog != null) { contentDialog.dismiss(); contentDialog = null; }
+         if (contentPopup != null) { contentPopup.dismiss(); contentPopup = null; }
+diff --git a/native/link.h b/native/link.h
+new file mode 100644
+index 0000000..c49f58b
+--- /dev/null
++++ b/native/link.h
+@@ -0,0 +1,241 @@
++// Carries the FNVDS line protocol either over loopback TCP or, where the game has no network, over two
++// shared files in <game folder>/FNVDS. Each side writes only its own file: a header page, then a ring.
++namespace Link {
++constexpr uint32_t kMagic = 0x314B4C46;
++constexpr DWORD kHeaderBytes = 4096;
++constexpr uint32_t kGameRing = 1u << 20;
++constexpr uint32_t kAppRing = 1u << 16;
++constexpr ULONGLONG kPeerTimeoutMs = 6000;
++constexpr ULONGLONG kBeatMs = 500;
++
++struct Header {
++    uint32_t magic = 0, session = 0, peer = 0, written = 0, read = 0, beat = 0, check = 0;
++    uint32_t Sum() const { return magic ^ (session * 3) ^ (peer * 5) ^ (written * 7) ^ (read * 11) ^ (beat * 13); }
++};
++static_assert(sizeof(Header) == 28);
++
++std::string GameDirectory() {
++    char path[MAX_PATH]{};
++    const DWORD length = GetModuleFileNameA(nullptr, path, MAX_PATH);
++    if (length == 0 || length >= MAX_PATH) return {};
++    const std::string text(path);
++    const size_t slash = text.find_last_of("\\/");
++    return slash == std::string::npos ? std::string{} : text.substr(0, slash);
++}
++
++struct Winsock {
++    decltype(&::WSAStartup) startup;
++    decltype(&::socket) open;
++    decltype(&::closesocket) close;
++    decltype(&::connect) connect;
++    decltype(&::setsockopt) option;
++    decltype(&::send) send;
++    decltype(&::recv) recv;
++    decltype(&::select) select;
++    bool ready = false;
++
++    // Looked up at run time: some hosts of this plugin have no Winsock at all.
++    void Load() {
++        const HMODULE module = LoadLibraryA("WS2_32.dll");
++        if (module == nullptr) return;
++        const auto find = [&](auto& target, const char* name) {
++            target = reinterpret_cast<std::remove_reference_t<decltype(target)>>(GetProcAddress(module, name));
++            return target != nullptr;
++        };
++        WSADATA data{};
++        ready = find(startup, "WSAStartup") && find(open, "socket") && find(close, "closesocket")
++                && find(connect, "connect") && find(option, "setsockopt") && find(send, "send")
++                && find(recv, "recv") && find(select, "select")
++                && startup(MAKEWORD(2, 2), &data) == 0;
++    }
++};
++
++class Channel {
++public:
++    explicit Channel(Winsock& winsock) : winsock_(winsock) {}
++    ~Channel() { Close(); }
++    Channel(const Channel&) = delete;
++    Channel& operator=(const Channel&) = delete;
++
++    bool Open(unsigned short port) { return OpenSocket(port) || OpenFiles(); }
++    bool UsesFiles() const { return socket_ == INVALID_SOCKET; }
++
++    bool Send(const char* data, size_t size) {
++        return UsesFiles() ? SendFiles(data, size) : SendSocket(data, size);
++    }
++
++    // Returns the byte count, 0 when nothing arrived in time, or -1 when the companion is gone.
++    int Receive(char* data, int size, int waitMs) {
++        return UsesFiles() ? ReceiveFiles(data, size, waitMs) : ReceiveSocket(data, size, waitMs);
++    }
++
++    void Close() {
++        if (socket_ != INVALID_SOCKET) winsock_.close(socket_);
++        socket_ = INVALID_SOCKET;
++        if (game_ != INVALID_HANDLE_VALUE) CloseHandle(game_);
++        if (app_ != INVALID_HANDLE_VALUE) CloseHandle(app_);
++        game_ = app_ = INVALID_HANDLE_VALUE;
++    }
++
++private:
++    bool OpenSocket(unsigned short port) {
++        if (!winsock_.ready) return false;
++        const SOCKET opened = winsock_.open(AF_INET, SOCK_STREAM, IPPROTO_TCP);
++        if (opened == INVALID_SOCKET) return false;
++        const int noDelay = 1;
++        winsock_.option(opened, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&noDelay), sizeof(noDelay));
++        sockaddr_in address{};
++        address.sin_family = AF_INET;
++        address.sin_port = static_cast<u_short>((port >> 8) | (port << 8));
++        address.sin_addr.s_addr = 0x0100007F;
++        if (winsock_.connect(opened, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) {
++            winsock_.close(opened);
++            return false;
++        }
++        socket_ = opened;
++        return true;
++    }
++
++    bool SendSocket(const char* data, size_t size) {
++        while (size != 0) {
++            const int sent = winsock_.send(socket_, data, static_cast<int>(size), 0);
++            if (sent <= 0) return false;
++            data += sent;
++            size -= static_cast<size_t>(sent);
++        }
++        return true;
++    }
++
++    int ReceiveSocket(char* data, int size, int waitMs) {
++        fd_set readable;
++        readable.fd_count = 1;
++        readable.fd_array[0] = socket_;
++        timeval wait{waitMs / 1000, (waitMs % 1000) * 1000};
++        const int ready = winsock_.select(0, &readable, nullptr, nullptr, &wait);
++        if (ready < 0) return -1;
++        if (ready == 0) return 0;
++        const int received = winsock_.recv(socket_, data, size, 0);
++        return received > 0 ? received : -1;
++    }
++
++    static HANDLE OpenShared(const std::string& path, DWORD access) {
++        return CreateFileA(path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
++                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
++    }
++
++    static bool ReadAt(HANDLE file, DWORD offset, void* data, DWORD size) {
++        DWORD done = 0;
++        return SetFilePointer(file, static_cast<LONG>(offset), nullptr, FILE_BEGIN) == offset
++                && ReadFile(file, data, size, &done, nullptr) && done == size;
++    }
++
++    static bool WriteAt(HANDLE file, DWORD offset, const void* data, DWORD size) {
++        DWORD done = 0;
++        return SetFilePointer(file, static_cast<LONG>(offset), nullptr, FILE_BEGIN) == offset
++                && WriteFile(file, data, size, &done, nullptr) && done == size;
++    }
++
++    bool ReadPeer() {
++        Header next;
++        if (!ReadAt(app_, 0, &next, sizeof(next)) || next.magic != kMagic || next.check != next.Sum()) return false;
++        if (next.beat != peer_.beat || next.session != peer_.session) peerSeenAt_ = GetTickCount64();
++        peer_ = next;
++        return true;
++    }
++
++    bool Publish() {
++        ++own_.beat;
++        own_.check = own_.Sum();
++        publishedAt_ = GetTickCount64();
++        return WriteAt(game_, 0, &own_, sizeof(own_));
++    }
++
++    // A header caught halfway through a write fails its check and is read again on the next poll.
++    bool Alive() {
++        const ULONGLONG now = GetTickCount64();
++        if (now - publishedAt_ >= kBeatMs && !Publish()) return false;
++        if (ReadPeer() && (peer_.session != own_.peer || peer_.peer != own_.session)) return false;
++        // Not "now": the peer may have been seen after it, and the unsigned difference would wrap.
++        return GetTickCount64() - peerSeenAt_ < kPeerTimeoutMs;
++    }
++
++    bool OpenFiles() {
++        const std::string game = GameDirectory();
++        if (game.empty()) return false;
++        const std::string folder = game + "\\FNVDS";
++        CreateDirectoryA(folder.c_str(), nullptr);
++        app_ = OpenShared(folder + "\\app.link", GENERIC_READ);
++        if (app_ == INVALID_HANDLE_VALUE || !ReadPeer()) return Fail();
++        const uint32_t firstBeat = peer_.beat;
++        Sleep(700);
++        if (!ReadPeer() || peer_.beat == firstBeat) return Fail();
++        game_ = OpenShared(folder + "\\game.link", GENERIC_READ | GENERIC_WRITE);
++        if (game_ == INVALID_HANDLE_VALUE) return Fail();
++        const char end = 0;
++        if (!WriteAt(game_, kHeaderBytes + kGameRing - 1, &end, 1)) return Fail();
++        own_ = {};
++        own_.magic = kMagic;
++        own_.session = static_cast<uint32_t>(GetTickCount64()) | 1u;
++        own_.peer = peer_.session;
++        const uint32_t appSession = peer_.session;
++        const ULONGLONG started = GetTickCount64();
++        if (!Publish()) return Fail();
++        while (GetTickCount64() - started < 3000) {
++            if (ReadPeer() && peer_.session == appSession && peer_.peer == own_.session) return true;
++            Sleep(20);
++        }
++        return Fail();
++    }
++
++    bool Fail() {
++        Close();
++        return false;
++    }
++
++    bool SendFiles(const char* data, size_t size) {
++        while (size != 0) {
++            const uint32_t space = kGameRing - (own_.written - peer_.read);
++            if (space == 0) {
++                Sleep(5);
++                if (!Alive()) return false;
++                continue;
++            }
++            const uint32_t at = own_.written % kGameRing;
++            const uint32_t part = static_cast<uint32_t>((std::min)(size,
++                    static_cast<size_t>((std::min)(space, kGameRing - at))));
++            if (!WriteAt(game_, kHeaderBytes + at, data, part)) return false;
++            own_.written += part;
++            if (!Publish()) return false;
++            data += part;
++            size -= part;
++        }
++        return true;
++    }
++
++    int ReceiveFiles(char* data, int size, int waitMs) {
++        const ULONGLONG started = GetTickCount64();
++        for (;;) {
++            if (!Alive()) return -1;
++            const uint32_t waiting = peer_.written - own_.read;
++            if (waiting > kAppRing) return -1;
++            if (waiting != 0) {
++                const uint32_t at = own_.read % kAppRing;
++                const uint32_t part = (std::min)({waiting, kAppRing - at, static_cast<uint32_t>(size)});
++                if (!ReadAt(app_, kHeaderBytes + at, data, part)) return -1;
++                own_.read += part;
++                return Publish() ? static_cast<int>(part) : -1;
++            }
++            if (GetTickCount64() - started >= static_cast<ULONGLONG>(waitMs)) return 0;
++            Sleep(10);
++        }
++    }
++
++    Winsock& winsock_;
++    SOCKET socket_ = INVALID_SOCKET;
++    HANDLE game_ = INVALID_HANDLE_VALUE;
++    HANDLE app_ = INVALID_HANDLE_VALUE;
++    Header own_, peer_;
++    ULONGLONG peerSeenAt_ = 0;
++    ULONGLONG publishedAt_ = 0;
++};
++}  // namespace Link
+diff --git a/native/localmap.h b/native/localmap.h
+index a5cfaca..20b99e9 100644
+--- a/native/localmap.h
++++ b/native/localmap.h
+@@ -24,9 +24,7 @@ float west = 0, north = 0;
+ float latestPlayerX=0.5f,latestPlayerY=0.5f,latestHeading=0;
+ bool interiorContext = false;
+ bool ReadPointer(uintptr_t address, uintptr_t& value) {
+-    SIZE_T copied = 0;
+-    return address && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address),
+-            &value, sizeof(value), &copied) && copied == sizeof(value);
++    return address && SafeRead::Read(address, &value, sizeof(value));
+ }
+ void Put32(std::vector<unsigned char>& bytes, size_t at, uint32_t value) {
+     for (int i=0;i<4;++i) bytes[at+i] = static_cast<unsigned char>(value >> (i*8));
+@@ -302,7 +300,7 @@ void Update(PlayerCharacter* player) {
+     positionState=line;
+ }
+ 
+-bool Send(SOCKET socket, unsigned& lastGeneration, Batch& lastBatch) {
++bool Send(Link::Channel& channel, unsigned& lastGeneration, Batch& lastBatch) {
+     Batch batch;
+     std::string state;
+     float playerX,playerY,heading;
+@@ -312,9 +310,9 @@ bool Send(SOCKET socket, unsigned& lastGeneration, Batch& lastBatch) {
+         playerX=latestPlayerX;playerY=latestPlayerY;heading=latestHeading;
+         if (published.generation != lastGeneration) batch = published;
+     }
+-    if (!SendLine(socket, "STATE LOCALSTATUS " + state)) return false;
++    if (!SendLine(channel, "STATE LOCALSTATUS " + state)) return false;
+     if (batch.generation == 0) return true;
+-    if (!SendLine(socket, "STATE LOCALBEGIN " + std::to_string(batch.generation)
++    if (!SendLine(channel, "STATE LOCALBEGIN " + std::to_string(batch.generation)
+             + " " + std::to_string(batch.cellId) + " " + std::to_string(batch.centerX)
+             + " " + std::to_string(batch.centerY))) return false;
+     for (size_t i = 0; i < batch.tiles.size(); ++i) {
+@@ -327,20 +325,20 @@ bool Send(SOCKET socket, unsigned& lastGeneration, Batch& lastBatch) {
+                     && payload.bytes==lastBatch.tiles[oldRow*kGridSide+oldCol].bytes) continue;
+         }
+         const std::string key = "LOCAL" + std::to_string(i);
+-        if (!SendLine(socket, "STATE MAPDATA BEGIN " + key + " " + std::to_string(payload.bytes.size())
++        if (!SendLine(channel, "STATE MAPDATA BEGIN " + key + " " + std::to_string(payload.bytes.size())
+                 + " " + std::to_string(payload.bytes.size()) + " 0")) return false;
+         for (size_t offset = 0; offset < payload.bytes.size(); offset += 1200) {
+             const size_t length = (std::min)(size_t(1200), payload.bytes.size() - offset);
+-            if (!SendLine(socket, "STATE MAPDATA CHUNK " + key + " " + Base64Encode(std::string(
++            if (!SendLine(channel, "STATE MAPDATA CHUNK " + key + " " + Base64Encode(std::string(
+                     reinterpret_cast<const char*>(payload.bytes.data() + offset), length)))) return false;
+         }
+-        if (!SendLine(socket, "STATE MAPDATA END " + key)) return false;
++        if (!SendLine(channel, "STATE MAPDATA END " + key)) return false;
+     }
+-    if(!SendLine(socket,"STATE LOCALEND "+std::to_string(batch.generation))) return false;
++    if(!SendLine(channel,"STATE LOCALEND "+std::to_string(batch.generation))) return false;
+     char position[192]{};
+     std::snprintf(position,sizeof(position),"STATE LOCALPOS %u %.6f %.6f %.6f",
+                   batch.generation,playerX,playerY,heading);
+-    if(!SendLine(socket,position)) return false;
++    if(!SendLine(channel,position)) return false;
+     lastGeneration=batch.generation;lastBatch=std::move(batch);return true;
+ }
+ }
+diff --git a/native/plugin.cpp b/native/plugin.cpp
+index 19d8eb1..3bc3633 100644
+--- a/native/plugin.cpp
++++ b/native/plugin.cpp
+@@ -8,8 +8,10 @@
+ #include "nvse/GameUI.h"
+ #include "nvse/GameRTTI_1_4_0_525.inc"
+ 
+-#include <Windows.h>
++#define WIN32_LEAN_AND_MEAN
++#define NOMINMAX
+ #include <WinSock2.h>
++#include <Windows.h>
+ #include <algorithm>
+ #include <array>
+ #include <atomic>
+@@ -32,6 +34,9 @@
+ #include <cstddef>
+ #include <new>
+ 
++#include "link.h"
++#include "safe_read.h"
++
+ namespace {
+ 
+ HMODULE g_pluginModule = nullptr;
+@@ -51,7 +56,9 @@ std::atomic<ActivityBlock> g_activityBlock{ActivityBlock::None};
+ std::atomic<bool> g_loadingSave{false};
+ std::mutex g_snapshotMutex;
+ // The game-loop handler publishes these strings; BridgeWorker copies them under this mutex.
+-std::string g_readOnlySnapshot;
++std::vector<std::string> g_readOnlySnapshot;
++std::atomic<unsigned> g_snapshotGeneration{0};
++std::atomic<bool> g_companionLinked{false};
+ std::string g_readOnlyNoteSnapshot;
+ NVSEConsoleInterface* g_consoleInterface = nullptr;
+ NVSEScriptInterface* g_scriptInterface = nullptr;
+@@ -423,36 +430,20 @@ void UpdateNativeNoteAudio() {
+ 
+ void WriteLog(const char* message) {
+     std::lock_guard<std::mutex> logLock(g_logMutex);
+-    char modulePath[MAX_PATH]{};
+-    const DWORD length = GetModuleFileNameA(g_pluginModule, modulePath, MAX_PATH);
+-    if (length == 0 || length >= MAX_PATH) {
+-        return;
+-    }
+-
+-    std::filesystem::path logPath(modulePath);
+-    logPath = logPath.parent_path() / "FNVDS.log";
+-    std::ofstream log(logPath, std::ios::app);
++    const std::string game = Link::GameDirectory();
++    if (game.empty()) return;
++    std::ofstream log(game + "\\Data\\NVSE\\Plugins\\FNVDS.log", std::ios::app);
+     if (log) {
+         log << message << "\n";
+     }
+ }
+ 
+-bool SendBytes(SOCKET socket, const std::string& message) {
+-    // A successful send can consume only part of the buffer; advance until all bytes are sent.
+-    size_t sent = 0;
+-    while (sent < message.size()) {
+-        const int result = send(socket, message.data() + sent,
+-                                static_cast<int>(message.size() - sent), 0);
+-        if (result <= 0) {
+-            return false;
+-        }
+-        sent += static_cast<size_t>(result);
+-    }
+-    return true;
++bool SendBytes(Link::Channel& channel, const std::string& message) {
++    return channel.Send(message.data(), message.size());
+ }
+ 
+-bool SendLine(SOCKET socket, const std::string& line) {
+-    return SendBytes(socket, line + "\n");
++bool SendLine(Link::Channel& channel, const std::string& line) {
++    return SendBytes(channel, line + "\n");
+ }
+ 
+ std::string Base64Encode(const std::string& input);
+@@ -498,10 +489,9 @@ std::vector<std::string> MapTextureNames(const std::string& worldKey) {
+ }
+ 
+ std::filesystem::path GameDataDirectory() {
+-    char modulePath[MAX_PATH]{};
+-    if (g_pluginModule == nullptr
+-            || GetModuleFileNameA(g_pluginModule, modulePath, MAX_PATH) == 0) return {};
+-    return std::filesystem::path(modulePath).parent_path().parent_path().parent_path();
++    const std::string game = Link::GameDirectory();
++    if (game.empty()) return {};
++    return std::filesystem::path(game) / "Data";
+ }
+ 
+ bool ReadLooseMapTexture(const std::filesystem::path& dataDirectory,
+@@ -675,11 +665,11 @@ bool LoadGameMapTexture(const std::string& worldKey, MapTexturePayload& payload)
+     return false;
+ }
+ 
+-bool SendGameMapTexture(SOCKET socket, const std::string& worldKey) {
++bool SendGameMapTexture(Link::Channel& channel, const std::string& worldKey) {
+     MapTexturePayload payload;
+     if (!LoadGameMapTexture(worldKey, payload)) {
+         WriteLog(("FNVDS map transfer: map texture not found for " + worldKey).c_str());
+-        return SendLine(socket, "STATE MAPDATA ERROR " + worldKey + " NOT_FOUND");
++        return SendLine(channel, "STATE MAPDATA ERROR " + worldKey + " NOT_FOUND");
+     }
+     WriteLog(("FNVDS map texture selected world=" + worldKey
+             + " file=" + payload.sourceName
+@@ -691,14 +681,14 @@ bool SendGameMapTexture(SOCKET socket, const std::string& worldKey) {
+     std::snprintf(header, sizeof(header), "STATE MAPDATA BEGIN %s %u %u %u",
+                   worldKey.c_str(), static_cast<unsigned int>(payload.bytes.size()),
+                   payload.decodedSize, payload.zlibCompressed ? 1u : 0u);
+-    if (!SendLine(socket, header)) return false;
++    if (!SendLine(channel, header)) return false;
+     for (size_t offset = 0; offset < payload.bytes.size(); offset += kChunkBytes) {
+         const size_t length = (std::min)(kChunkBytes, payload.bytes.size() - offset);
+         const std::string chunk = Base64Encode(std::string(
+                 reinterpret_cast<const char*>(payload.bytes.data() + offset), length));
+-        if (!SendLine(socket, "STATE MAPDATA CHUNK " + worldKey + " " + chunk)) return false;
++        if (!SendLine(channel, "STATE MAPDATA CHUNK " + worldKey + " " + chunk)) return false;
+     }
+-    return SendLine(socket, "STATE MAPDATA END " + worldKey);
++    return SendLine(channel, "STATE MAPDATA END " + worldKey);
+ }
+ 
+ std::string Base64Encode(const std::string& input) {
+@@ -2295,10 +2285,7 @@ std::string BuildReputationSnapshot(PlayerCharacter* player, DataHandler* dataHa
+ 
+ template <typename T>
+ bool ReadGameMemory(uintptr_t address, T& value) {
+-    SIZE_T bytesRead = 0;
+-    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address),
+-                             &value, sizeof(T), &bytesRead) != FALSE
+-            && bytesRead == sizeof(T);
++    return SafeRead::Read(address, &value, sizeof(T));
+ }
+ 
+ bool RefreshPipboyRadioListIfNeeded(PlayerCharacter* player, uintptr_t mapMenu) {
+@@ -3007,22 +2994,124 @@ std::string BuildMapMarkerSnapshot(DataHandler* dataHandler, TESWorldSpace* worl
+     return snapshot;
+ }
+ 
+-bool ReceiveLine(SOCKET socket, std::string& line) {
++bool ReceiveLine(Link::Channel& channel, std::string& line) {
+     line.clear();
+     char character = 0;
+     while (line.size() < 256) {
+-        const int received = recv(socket, &character, 1, 0);
+-        if (received <= 0) {
+-            return false;
++        if (channel.Receive(&character, 1, 5000) <= 0) return false;
++        if (character == '\n') return true;
++        if (character != '\r') line.push_back(character);
++    }
++    return false;
++}
++
++// The Android port interprets this plugin, so its share of the game's main thread stays near 4 %.
++class SnapshotPace {
++public:
++    ULONGLONG IntervalMs() const { return interval_; }
++
++    class Timer {
++    public:
++        explicit Timer(SnapshotPace& pace) : pace_(pace) { QueryPerformanceCounter(&start_); }
++        ~Timer() {
++            LARGE_INTEGER end{}, frequency{};
++            QueryPerformanceCounter(&end);
++            QueryPerformanceFrequency(&frequency);
++            pace_.Record(static_cast<double>(end.QuadPart - start_.QuadPart) * 1000.0
++                         / static_cast<double>(frequency.QuadPart));
+         }
+-        if (character == '\n') {
+-            return true;
++
++    private:
++        SnapshotPace& pace_;
++        LARGE_INTEGER start_{};
++    };
++
++private:
++    void Record(double ms) {
++        average_ += (ms - average_) * 0.2;
++        interval_ = static_cast<ULONGLONG>((std::min)(1500.0, (std::max)(250.0, average_ * 25.0)));
++        slowest_ = (std::max)(slowest_, ms);
++        const ULONGLONG now = GetTickCount64();
++        if (now - loggedAt_ < 60000) return;
++        loggedAt_ = now;
++        char line[128]{};
++        std::snprintf(line, sizeof(line), "FNVDS pace: average %.1f ms, slowest %.1f ms, every %u ms",
++                      average_, slowest_, static_cast<unsigned>(interval_));
++        WriteLog(line);
++        slowest_ = 0;
++    }
++
++    double average_ = 0;
++    double slowest_ = 0;
++    ULONGLONG interval_ = 250;
++    ULONGLONG loggedAt_ = 0;
++};
++
++void ReadActorValues(PlayerCharacter* player) {
++    const float health = player->avOwner.Fn_03(eActorVal_Health);
++    const float actionPoints = player->avOwner.Fn_03(eActorVal_ActionPoints);
++    if (std::isfinite(health)) {
++        const int tenths = static_cast<int>(std::lround(health * 10.0f));
++        g_healthTenths.store(tenths < 0 ? 0 : tenths, std::memory_order_relaxed);
++    } else {
++        g_healthTenths.store(-1, std::memory_order_relaxed);
++    }
++
++    if (std::isfinite(actionPoints)) {
++        const int tenths = static_cast<int>(std::lround(actionPoints * 10.0f));
++        g_actionPointsTenths.store(tenths < 0 ? 0 : tenths, std::memory_order_relaxed);
++    } else {
++        g_actionPointsTenths.store(-1, std::memory_order_relaxed);
++    }
++
++    for (int index = 0; index < 7; ++index) {
++        const float value = player->avOwner.Fn_03(eActorVal_Strength + index);
++        if (std::isfinite(value)) {
++            const int tenths = static_cast<int>(std::lround(value * 10.0f));
++            g_specialTenths[index].store(tenths < 0 ? 0 : tenths,
++                                         std::memory_order_relaxed);
++        } else {
++            g_specialTenths[index].store(-1, std::memory_order_relaxed);
+         }
+-        if (character != '\r') {
+-            line.push_back(character);
++    }
++    for (int index = 0; index < 14; ++index) {
++        const float value = player->avOwner.Fn_03(eActorVal_Barter + index);
++        if (std::isfinite(value)) {
++            const int tenths = static_cast<int>(std::lround(value * 10.0f));
++            g_skillTenths[index].store(tenths < 0 ? 0 : tenths,
++                                       std::memory_order_relaxed);
++        } else {
++            g_skillTenths[index].store(-1, std::memory_order_relaxed);
++        }
++    }
++    const UInt32 effectActorValues[4] = {
++            eActorVal_RadLevel, eActorVal_Dehydration,
++            eActorVal_Hunger, eActorVal_Sleepdeprevation
++    };
++    for (int index = 0; index < 4; ++index) {
++        const float value = player->avOwner.Fn_03(effectActorValues[index]);
++        if (std::isfinite(value)) {
++            const int tenths = static_cast<int>(std::lround(value * 10.0f));
++            g_effectTenths[index].store(tenths < 0 ? 0 : tenths,
++                                        std::memory_order_relaxed);
++        } else {
++            g_effectTenths[index].store(-1, std::memory_order_relaxed);
++        }
++    }
++    const UInt32 limbActorValues[6] = {
++            eActorVal_Head, eActorVal_Torso, eActorVal_LeftArm,
++            eActorVal_RightArm, eActorVal_LeftLeg, eActorVal_RightLeg
++    };
++    for (int index = 0; index < 6; ++index) {
++        const float value = player->avOwner.Fn_03(limbActorValues[index]);
++        if (std::isfinite(value)) {
++            const int tenths = static_cast<int>(std::lround(value * 10.0f));
++            g_limbHealthTenths[index].store(tenths < 0 ? 0 : tenths,
++                                            std::memory_order_relaxed);
++        } else {
++            g_limbHealthTenths[index].store(-1, std::memory_order_relaxed);
+         }
+     }
+-    return false;
+ }
+ 
+ void OnNVSEMessage(NVSEMessagingInterface::Message* message) {
+@@ -3051,7 +3140,8 @@ void OnNVSEMessage(NVSEMessagingInterface::Message* message) {
+             g_readOnlyNoteSnapshot =
+                     "STATE NOTES BEGIN\nSTATE NOTES END\n"
+                     "STATE NOTEAUDIO 0 0 0 0\nSTATE NOTEAUDIOERROR 0\n";
+-            g_readOnlySnapshot = "STATE GAME WAITING\n";
++            g_readOnlySnapshot = {"STATE GAME WAITING\n"};
++            ++g_snapshotGeneration;
+         }
+         {
+             std::lock_guard<std::mutex> lock(g_pendingCommandMutex);
+@@ -3179,7 +3269,8 @@ void OnNVSEMessage(NVSEMessagingInterface::Message* message) {
+                 missingQuestTargetSnapshots = 0;
+                 cachedMapMarkers.clear();
+                 std::lock_guard<std::mutex> lock(g_snapshotMutex);
+-                g_readOnlySnapshot = std::move(snapshot);
++                g_readOnlySnapshot = {std::move(snapshot)};
++                ++g_snapshotGeneration;
+                 g_readOnlyNoteSnapshot = std::move(noteSnapshot);
+             } catch (...) {
+                 WriteLog("FNVDS bridge: snapshot update failed while no player was loaded.");
+@@ -3188,6 +3279,7 @@ void OnNVSEMessage(NVSEMessagingInterface::Message* message) {
+         return;
+     }
+ 
++    if (!g_companionLinked.load()) return;
+     ProcessItemCommands(player);
+     try {
+         if (g_activityBlock.load() == ActivityBlock::None) LocalMaps::Update(player);
+@@ -3196,73 +3288,16 @@ void OnNVSEMessage(NVSEMessagingInterface::Message* message) {
+         WriteLog((std::string("FNVDS local map capture failed: ") + error.what()).c_str());
+     }
+ 
+-    const float health = player->avOwner.Fn_03(eActorVal_Health);
+-    const float actionPoints = player->avOwner.Fn_03(eActorVal_ActionPoints);
+-    if (std::isfinite(health)) {
+-        const int tenths = static_cast<int>(std::lround(health * 10.0f));
+-        g_healthTenths.store(tenths < 0 ? 0 : tenths, std::memory_order_relaxed);
+-    } else {
+-        g_healthTenths.store(-1, std::memory_order_relaxed);
+-    }
+-
+-    if (std::isfinite(actionPoints)) {
+-        const int tenths = static_cast<int>(std::lround(actionPoints * 10.0f));
+-        g_actionPointsTenths.store(tenths < 0 ? 0 : tenths, std::memory_order_relaxed);
+-    } else {
+-        g_actionPointsTenths.store(-1, std::memory_order_relaxed);
+-    }
+-
+-    for (int index = 0; index < 7; ++index) {
+-        const float value = player->avOwner.Fn_03(eActorVal_Strength + index);
+-        if (std::isfinite(value)) {
+-            const int tenths = static_cast<int>(std::lround(value * 10.0f));
+-            g_specialTenths[index].store(tenths < 0 ? 0 : tenths,
+-                                         std::memory_order_relaxed);
+-        } else {
+-            g_specialTenths[index].store(-1, std::memory_order_relaxed);
+-        }
+-    }
+-    for (int index = 0; index < 14; ++index) {
+-        const float value = player->avOwner.Fn_03(eActorVal_Barter + index);
+-        if (std::isfinite(value)) {
+-            const int tenths = static_cast<int>(std::lround(value * 10.0f));
+-            g_skillTenths[index].store(tenths < 0 ? 0 : tenths,
+-                                       std::memory_order_relaxed);
+-        } else {
+-            g_skillTenths[index].store(-1, std::memory_order_relaxed);
+-        }
+-    }
+-    const UInt32 effectActorValues[4] = {
+-            eActorVal_RadLevel, eActorVal_Dehydration,
+-            eActorVal_Hunger, eActorVal_Sleepdeprevation
+-    };
+-    for (int index = 0; index < 4; ++index) {
+-        const float value = player->avOwner.Fn_03(effectActorValues[index]);
+-        if (std::isfinite(value)) {
+-            const int tenths = static_cast<int>(std::lround(value * 10.0f));
+-            g_effectTenths[index].store(tenths < 0 ? 0 : tenths,
+-                                        std::memory_order_relaxed);
+-        } else {
+-            g_effectTenths[index].store(-1, std::memory_order_relaxed);
+-        }
+-    }
+-    const UInt32 limbActorValues[6] = {
+-            eActorVal_Head, eActorVal_Torso, eActorVal_LeftArm,
+-            eActorVal_RightArm, eActorVal_LeftLeg, eActorVal_RightLeg
+-    };
+-    for (int index = 0; index < 6; ++index) {
+-        const float value = player->avOwner.Fn_03(limbActorValues[index]);
+-        if (std::isfinite(value)) {
+-            const int tenths = static_cast<int>(std::lround(value * 10.0f));
+-            g_limbHealthTenths[index].store(tenths < 0 ? 0 : tenths,
+-                                            std::memory_order_relaxed);
+-        } else {
+-            g_limbHealthTenths[index].store(-1, std::memory_order_relaxed);
+-        }
++    static ULONGLONG lastValuesAt = 0;
++    const ULONGLONG now = GetTickCount64();
++    if (now - lastValuesAt >= 100) {
++        lastValuesAt = now;
++        ReadActorValues(player);
+     }
+ 
+-    const ULONGLONG now = GetTickCount64();
+-    if (now - lastSnapshotAt >= 250) {
++    static SnapshotPace pace;
++    if (now - lastSnapshotAt >= pace.IntervalMs()) {
++        const SnapshotPace::Timer timer(pace);
+         lastSnapshotAt = now;
+         try {
+             auto** dataHandlerPointer = reinterpret_cast<DataHandler**>(0x011C3F2C);
+@@ -3345,21 +3380,46 @@ void OnNVSEMessage(NVSEMessagingInterface::Message* message) {
+                 lastMapMarkerScanAt = now;
+                 cachedMapMarkers = BuildMapMarkerSnapshot(dataHandler, currentWorld);
+             }
+-            std::string noteSnapshot = BuildNoteSnapshot(
+-                    g_gameReady.load(std::memory_order_relaxed) ? player : nullptr);
+-            std::string snapshot = BuildLimbCareSnapshot(player) + BuildStatusSnapshot(player) + BuildInventorySnapshot(player)
+-                    + BuildItemDetailsSnapshot(player)
+-                    + g_weaponModResult
+-                    + g_inventoryDropResult
+-                    + BuildQuestSnapshot(g_gameReady.load(std::memory_order_relaxed)
+-                            ? player : nullptr)
+-                    + BuildPerkSnapshot(player)
+-                    + BuildReputationSnapshot(player, dataHandler) + BuildGeneralStatSnapshot(player)
+-                    + Challenges::Snapshot(player, dataHandler)
+-                    + BuildActiveEffectsSnapshot(player);
++            const bool ready = g_gameReady.load(std::memory_order_relaxed);
++            std::string noteSnapshot = BuildNoteSnapshot(ready ? player : nullptr);
++            // Inventory is rebuilt every second time; the other slow parts take turns in between.
++            enum SlowPart { Inventory, Quests, Perks, Reputations, Stats, ChallengeList, Effects, Radio, SlowPartCount };
++            static std::string slow[SlowPartCount];
++            static bool slowReady = false;
++            static unsigned turn = 0;
++            const auto build = [&](int part) {
++                switch (part) {
++                    case Inventory: return BuildInventorySnapshot(player);
++                    case Quests: return BuildQuestSnapshot(ready ? player : nullptr);
++                    case Perks: return BuildPerkSnapshot(player);
++                    case Reputations: return BuildReputationSnapshot(player, dataHandler);
++                    case Stats: return BuildGeneralStatSnapshot(player);
++                    case ChallengeList: return Challenges::Snapshot(player, dataHandler);
++                    case Effects: return BuildActiveEffectsSnapshot(player);
++                    default: return BuildRadioSnapshot(player);
++                }
++            };
++            ++turn;
++            if (slowReady != ready || slow[Inventory].empty()) {
++                slowReady = ready;
++                for (int part = 0; part < SlowPartCount; ++part) slow[part] = build(part);
++            } else {
++                const int part = turn % 2 == 0 ? Inventory : 1 + static_cast<int>(turn / 2) % (SlowPartCount - 1);
++                slow[part] = build(part);
++            }
++            std::vector<std::string> parts;
++            parts.push_back(BuildLimbCareSnapshot(player));
++            parts.push_back(BuildStatusSnapshot(player));
++            parts.push_back(slow[Inventory]);
++            parts.push_back(BuildItemDetailsSnapshot(player));
++            parts.push_back(g_weaponModResult);
++            parts.push_back(g_inventoryDropResult);
++            for (int part = Quests; part <= Effects; ++part) parts.push_back(slow[part]);
++            std::string snapshot;
+             snapshot += g_gameReady.load(std::memory_order_relaxed)
+                     ? "STATE GAME READY\n" : "STATE GAME WAITING\n";
+-            snapshot += "STATE WORLD " + Base64Encode(
++            parts.push_back(std::move(snapshot));
++            snapshot = "STATE WORLD " + Base64Encode(
+                     currentWorld != nullptr ? FormDisplayName(currentWorld) : std::string()) + "\n";
+             snapshot += "STATE MAPSPACE " + std::to_string(currentWorld ? currentWorld->refID : 0) + "\n";
+             char mapState[96]{};
+@@ -3423,16 +3483,19 @@ void OnNVSEMessage(NVSEMessagingInterface::Message* message) {
+             } else {
+                 snapshot += "STATE CUSTOMMARKER UNAVAILABLE\n";
+             }
+-            snapshot += cachedMapMarkers.empty()
+-                    ? "STATE MARKERS BEGIN\nSTATE MARKERS END\n" : cachedMapMarkers;
+-            snapshot += BuildRadioSnapshot(player);
+-            snapshot += BuildLocalMarkerSnapshot(player);
++            parts.push_back(std::move(snapshot));
++            parts.push_back(cachedMapMarkers.empty()
++                    ? "STATE MARKERS BEGIN\nSTATE MARKERS END\n" : cachedMapMarkers);
++            parts.push_back(slow[Radio]);
++            snapshot = BuildLocalMarkerSnapshot(player);
+             {
+                 std::lock_guard<std::mutex> localLock(LocalMaps::mutex);
+                 snapshot += LocalMaps::positionState;
+             }
++            parts.push_back(std::move(snapshot));
+             std::lock_guard<std::mutex> lock(g_snapshotMutex);
+-            g_readOnlySnapshot = std::move(snapshot);
++            g_readOnlySnapshot = std::move(parts);
++            ++g_snapshotGeneration;
+             g_readOnlyNoteSnapshot = std::move(noteSnapshot);
+         } catch (...) {
+             WriteLog("FNVDS bridge: read-only page snapshot update failed.");
+@@ -3441,44 +3504,24 @@ void OnNVSEMessage(NVSEMessagingInterface::Message* message) {
+ }
+ 
+ void BridgeWorker() {
+-    WSADATA winsock{};
+-    if (WSAStartup(MAKEWORD(2, 2), &winsock) != 0) {
+-        WriteLog("FNVDS bridge: WSAStartup failed.");
+-        return;
+-    }
++    Link::Winsock winsock;
++    winsock.Load();
+ 
+     for (;;) {
+-        const SOCKET socketHandle = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+-        if (socketHandle == INVALID_SOCKET) {
+-            WriteLog("FNVDS bridge: socket creation failed; retrying.");
+-            Sleep(1000);
+-            continue;
+-        }
+-
+-        const int noDelay=1;
+-        setsockopt(socketHandle,IPPROTO_TCP,TCP_NODELAY,reinterpret_cast<const char*>(&noDelay),sizeof(noDelay));
+-        sockaddr_in address{};
+-        address.sin_family = AF_INET;
+-        address.sin_port = htons(kBridgePort);
+-        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+-        const DWORD timeoutMs = 5000;
+-        setsockopt(socketHandle, SOL_SOCKET, SO_RCVTIMEO,
+-                   reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
+-
+-        if (connect(socketHandle, reinterpret_cast<const sockaddr*>(&address),
+-                    sizeof(address)) == SOCKET_ERROR) {
+-            closesocket(socketHandle);
++        Link::Channel channel(winsock);
++        if (!channel.Open(kBridgePort)) {
+             Sleep(1000);
+             continue;
+         }
+ 
+         std::string response;
+-        const bool handshakeStarted = SendLine(socketHandle, "HELLO FNVDS/1");
+-        const bool receivedPing = handshakeStarted && ReceiveLine(socketHandle, response);
++        const bool handshakeStarted = SendLine(channel, "HELLO FNVDS/1");
++        const bool receivedPing = handshakeStarted && ReceiveLine(channel, response);
+         const bool handshakeComplete = receivedPing && response == "PING FNVDS/1"
+-                && SendLine(socketHandle, "PONG FNVDS/1");
++                && SendLine(channel, "PONG FNVDS/1");
+         if (handshakeComplete) {
+-            WriteLog("FNVDS bridge: two-way local handshake completed.");
++            WriteLog(channel.UsesFiles() ? "FNVDS bridge: handshake completed over files."
++                                         : "FNVDS bridge: handshake completed over TCP.");
+             int lastSentHealth = -1;
+             int lastSentActionPoints = -1;
+             int lastSentSpecial[7] = {-1, -1, -1, -1, -1, -1, -1};
+@@ -3486,7 +3529,9 @@ void BridgeWorker() {
+                                       -1, -1, -1, -1, -1, -1, -1};
+             int lastSentEffects[4] = {-1, -1, -1, -1};
+             int lastSentLimbs[6] = {-1, -1, -1, -1, -1, -1};
+-            std::string lastSentSnapshot;
++            std::vector<std::string> lastSentSnapshot;
++            unsigned sentGeneration = g_snapshotGeneration.load() - 1;
++            g_companionLinked.store(true);
+             std::string lastSentNoteSnapshot;
+             std::string lastSentDialogueSnapshot;
+             std::string lastSentTextEntrySnapshot;
+@@ -3502,28 +3547,20 @@ void BridgeWorker() {
+             for (;;) {
+                 const std::string activity = Activity::Packet();
+                 if (activity != lastSentActivity) {
+-                    if (!SendLine(socketHandle, activity)) break;
++                    if (!SendLine(channel, activity)) break;
+                     lastSentActivity = activity;
+                 }
+                 // Report independently of save loading and snapshot generation.
+                 const ULONGLONG versionNow = GetTickCount64();
+                 if (lastVersionSentAt == 0 || versionNow - lastVersionSentAt >= 1000) {
+-                    if (!SendLine(socketHandle, std::string("STATE PLUGINVERSION ") + kPluginVersion)) break;
++                    if (!SendLine(channel, std::string("STATE PLUGINVERSION ") + kPluginVersion)) break;
+                     lastVersionSentAt = versionNow;
+                 }
+                 bool mapSendFailed = false;
+-                fd_set readable;
+-                FD_ZERO(&readable);
+-                FD_SET(socketHandle, &readable);
+-                timeval wait{};
+-                wait.tv_usec = 50000;
+-                const int ready = select(0, &readable, nullptr, nullptr, &wait);
+-                if (ready > 0) {
+-                    char incoming[256]{};
+-                    const int received = recv(socketHandle, incoming, sizeof(incoming), 0);
+-                    if (received <= 0) {
+-                        break;
+-                    }
++                char incoming[256]{};
++                const int received = channel.Receive(incoming, sizeof(incoming), 50);
++                if (received < 0) break;
++                if (received > 0) {
+                     for (int i = 0; i < received; ++i) {
+                         const char character = incoming[i];
+                         if (character == '\n') {
+@@ -3583,8 +3620,8 @@ void BridgeWorker() {
+                             } else if (incomingBuffer.rfind("GETMAP ", 0) == 0) {
+                                 const std::string worldKey = incomingBuffer.substr(7);
+                                 if (MapTextureNames(worldKey).empty()) {
+-                                    SendLine(socketHandle, "STATE MAPDATA ERROR UNKNOWN INVALID_WORLD");
+-                                } else if (!SendGameMapTexture(socketHandle, worldKey)) {
++                                    SendLine(channel, "STATE MAPDATA ERROR UNKNOWN INVALID_WORLD");
++                                } else if (!SendGameMapTexture(channel, worldKey)) {
+                                     mapSendFailed = true;
+                                 }
+                             } else if (std::sscanf(incomingBuffer.c_str(), "DROPITEM %u %u %u %c",
+@@ -3727,8 +3764,6 @@ void BridgeWorker() {
+                             incomingBuffer.clear();
+                         }
+                     }
+-                } else if (ready == SOCKET_ERROR) {
+-                    break;
+                 }
+                 if (mapSendFailed) break;
+ 
+@@ -3738,7 +3773,7 @@ void BridgeWorker() {
+                         && (health != lastSentHealth || actionPoints != lastSentActionPoints)) {
+                     char state[64]{};
+                     std::snprintf(state, sizeof(state), "STATE VITALS %d %d", health, actionPoints);
+-                    if (!SendLine(socketHandle, state)) {
++                    if (!SendLine(channel, state)) {
+                         break;
+                     }
+                     lastSentHealth = health;
+@@ -3769,7 +3804,7 @@ void BridgeWorker() {
+                         }
+                         used += static_cast<size_t>(written);
+                     }
+-                    if (!specialAvailable || !SendLine(socketHandle, state)) {
++                    if (!specialAvailable || !SendLine(channel, state)) {
+                         break;
+                     }
+                     for (int index = 0; index < 7; ++index) {
+@@ -3797,7 +3832,7 @@ void BridgeWorker() {
+                         }
+                         used += static_cast<size_t>(written);
+                     }
+-                    if (!skillsAvailable || !SendLine(socketHandle, state)) break;
++                    if (!skillsAvailable || !SendLine(channel, state)) break;
+                     for (int index = 0; index < 14; ++index) {
+                         lastSentSkills[index] = skills[index];
+                     }
+@@ -3826,7 +3861,7 @@ void BridgeWorker() {
+                         }
+                         used += static_cast<size_t>(written);
+                     }
+-                    if (!effectsAvailable || !SendLine(socketHandle, state)) break;
++                    if (!effectsAvailable || !SendLine(channel, state)) break;
+                     for (int index = 0; index < 4; ++index) {
+                         lastSentEffects[index] = effects[index];
+                     }
+@@ -3857,14 +3892,14 @@ void BridgeWorker() {
+                         }
+                         used += static_cast<size_t>(written);
+                     }
+-                    if (!limbsAvailable || !SendLine(socketHandle, state)) break;
++                    if (!limbsAvailable || !SendLine(channel, state)) break;
+                     for (int index = 0; index < 6; ++index) {
+                         lastSentLimbs[index] = limbs[index];
+                     }
+                 }
+ 
+                 // Copy while locked, then perform socket writes after releasing the snapshot mutex.
+-                std::string snapshot;
++                std::vector<std::string> snapshot;
+                 std::string noteSnapshot;
+                 std::string dialogueSnapshot;
+                 std::string textEntrySnapshot;
+@@ -3873,7 +3908,10 @@ void BridgeWorker() {
+                 std::string vatsSnapshot;
+                 {
+                     std::lock_guard<std::mutex> lock(g_snapshotMutex);
+-                    snapshot = g_readOnlySnapshot;
++                    if (sentGeneration != g_snapshotGeneration.load()) {
++                        sentGeneration = g_snapshotGeneration.load();
++                        snapshot = g_readOnlySnapshot;
++                    }
+                     noteSnapshot = g_readOnlyNoteSnapshot;
+                     dialogueSnapshot = Dialogue::published;
+                     textEntrySnapshot = TextEntry::published;
+@@ -3882,43 +3920,46 @@ void BridgeWorker() {
+                     vatsSnapshot = Vats::published;
+                 }
+                 if (textEntrySnapshot != lastSentTextEntrySnapshot) {
+-                    if (!SendBytes(socketHandle, textEntrySnapshot)) break;
++                    if (!SendBytes(channel, textEntrySnapshot)) break;
+                     lastSentTextEntrySnapshot = std::move(textEntrySnapshot);
+                 }
+                 if (lootSnapshot != lastSentLootSnapshot) {
+-                    if (!SendBytes(socketHandle, lootSnapshot)) break;
++                    if (!SendBytes(channel, lootSnapshot)) break;
+                     lastSentLootSnapshot = std::move(lootSnapshot);
+                 }
+                 if (barterSnapshot != lastSentBarterSnapshot) {
+-                    if (!SendBytes(socketHandle, barterSnapshot)) break;
++                    if (!SendBytes(channel, barterSnapshot)) break;
+                     lastSentBarterSnapshot = std::move(barterSnapshot);
+                 }
+                 if (dialogueSnapshot != lastSentDialogueSnapshot) {
+-                    if (!SendBytes(socketHandle, dialogueSnapshot)) break;
++                    if (!SendBytes(channel, dialogueSnapshot)) break;
+                     lastSentDialogueSnapshot = std::move(dialogueSnapshot);
+                 }
+                 if (vatsSnapshot != lastSentVatsSnapshot) {
+-                    if (!SendBytes(socketHandle, vatsSnapshot)) break;
++                    if (!SendBytes(channel, vatsSnapshot)) break;
+                     lastSentVatsSnapshot = std::move(vatsSnapshot);
+                 }
+                 if (LocalMaps::requested.load() && GetTickCount64() - lastLocalSendAt >= 100) {
+                     lastLocalSendAt = GetTickCount64();
+-                    if (!LocalMaps::Send(socketHandle, lastLocalGeneration, lastLocalBatch)) break;
++                    if (!LocalMaps::Send(channel, lastLocalGeneration, lastLocalBatch)) break;
+                 }
+-                if (!snapshot.empty() && snapshot != lastSentSnapshot) {
+-                    if (!SendBytes(socketHandle, snapshot)) {
+-                        break;
+-                    }
+-                    lastSentSnapshot = std::move(snapshot);
++                const bool sameLayout = snapshot.size() == lastSentSnapshot.size();
++                bool snapshotSent = true;
++                for (size_t part = 0; part < snapshot.size() && snapshotSent; ++part) {
++                    if (sameLayout && snapshot[part] == lastSentSnapshot[part]) continue;
++                    snapshotSent = SendBytes(channel, snapshot[part]);
+                 }
++                if (!snapshotSent) break;
++                if (!snapshot.empty()) lastSentSnapshot = std::move(snapshot);
+                 if (!noteSnapshot.empty() && noteSnapshot != lastSentNoteSnapshot) {
+-                    if (!SendBytes(socketHandle, noteSnapshot)) break;
++                    if (!SendBytes(channel, noteSnapshot)) break;
+                     lastSentNoteSnapshot = std::move(noteSnapshot);
+                 }
+             }
+         }
+ 
+-        closesocket(socketHandle);
++        channel.Close();
++        g_companionLinked.store(false);
+         TextEntry::openConsole.store(false);
+         TextEntry::ClearKeys();
+         Dialogue::pendingChoice.store(0);
+diff --git a/native/safe_read.h b/native/safe_read.h
+new file mode 100644
+index 0000000..dbe8974
+--- /dev/null
++++ b/native/safe_read.h
+@@ -0,0 +1,39 @@
++// Reads game memory that may no longer be mapped, without faulting.
++namespace SafeRead {
++using ReadProcessMemoryFn = BOOL (WINAPI*)(HANDLE, LPCVOID, LPVOID, SIZE_T, SIZE_T*);
++
++// The Android port has no ReadProcessMemory. There, writing one byte of a page to a file fails cleanly
++// when the page is not mapped; a page that passed once is not probed again.
++bool PageReadable(uintptr_t page) {
++    static std::mutex probeMutex;
++    static std::vector<bool> readable(1u << 20);
++    static HANDLE probe = INVALID_HANDLE_VALUE;
++    std::lock_guard<std::mutex> lock(probeMutex);
++    if (readable[page]) return true;
++    if (probe == INVALID_HANDLE_VALUE) {
++        const std::string path = Link::GameDirectory() + "\\FNVDS\\probe";
++        probe = CreateFileA(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
++                            FILE_ATTRIBUTE_NORMAL, nullptr);
++        if (probe == INVALID_HANDLE_VALUE) return false;
++    }
++    DWORD written = 0;
++    SetFilePointer(probe, 0, nullptr, FILE_BEGIN);
++    if (!WriteFile(probe, reinterpret_cast<const void*>(page << 12), 1, &written, nullptr) || written != 1) return false;
++    readable[page] = true;
++    return true;
++}
++
++bool Read(uintptr_t address, void* target, size_t size) {
++    static const auto readProcessMemory = reinterpret_cast<ReadProcessMemoryFn>(
++            GetProcAddress(GetModuleHandleA("KERNEL32.dll"), "ReadProcessMemory"));
++    if (address < 0x10000 || address > 0xFFFFFFFFu - size) return false;
++    if (readProcessMemory != nullptr) {
++        SIZE_T done = 0;
++        return readProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(address), target, size, &done)
++                && done == size;
++    }
++    if (!PageReadable(address >> 12) || !PageReadable((address + size - 1) >> 12)) return false;
++    std::memcpy(target, reinterpret_cast<const void*>(address), size);
++    return true;
++}
++}  // namespace SafeRead

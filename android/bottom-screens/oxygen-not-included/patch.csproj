@@ -1,0 +1,2 @@
+<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup>
+<ItemGroup><Compile Include="Patch.cs"/><PackageReference Include="Mono.Cecil" Version="0.11.6"/><PackageReference Include="Newtonsoft.Json" Version="13.0.3"/></ItemGroup></Project>
