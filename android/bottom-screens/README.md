@@ -37,6 +37,8 @@ The app and the plugin use the same two-file link as Fallout, in `<game>/SkyrimD
 `eden-duo/setup.sh` installs [Eden Duo](https://github.com/igawa6/eden-duo) beside Eden, copies Eden's keys, firmware, settings and saves, and adds the companions. It copies the saves to the PC first, because the Tears of the Kingdom and Legends: Z-A companions change the running game.
 
 ## On the Thor
+- Android gives the buttons to a whole screen. A companion that opens takes them, even with `FLAG_NOT_FOCUSABLE`, and the presses go nowhere. So the Skyrim, Fallout and Oxygen Not Included apps start an empty activity on the top screen each time they get them (`GiveFocusBackActivity`).
+- Wayfinder's Controller > "Which screen the controller works on" must not be "Always Bottom": it then pulls the buttons down 0.4 s after every touch on the top screen.
 - xNVSE and SKSE start switched off. Turn them on in the port's own Mods page, then tick the plugin; writing `launcher_ini.txt` alone doesn't do it.
 - Skyrim's `Data` must be a real folder. If it is one link to another copy of the game, replace it with a folder of links first, or the plugin lands in that copy. `setup.sh` stops in that case.
 - `adb push` can't write to a drive mounted from Linux or into another app's folder. The scripts go through `/data/local/tmp`.

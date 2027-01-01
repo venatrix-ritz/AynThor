@@ -68,6 +68,12 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    public void onTopResumedActivityChanged(boolean onTop) {
+        super.onTopResumedActivityChanged(onTop);
+        GiveFocusBackActivity.onTopChanged(this, onTop);
+    }
+
+    @Override
     protected void onDestroy() {
         if (link != null) link.stop();
         if (web != null) web.destroy();
